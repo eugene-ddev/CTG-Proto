@@ -6,11 +6,12 @@ import { getBlueprint, getItem, hasBlueprint, itemModel } from '../data/catalog'
 import type { CharacterBlueprint } from '../data/types';
 import { store } from '../game/store';
 import { SCENE, type OpponentSceneData } from './keys';
-import { ArrowButton } from '../ui/ArrowButton';
 import { Button } from '../ui/Button';
+import { fighterPlaque } from '../ui/FighterPlaque';
+import { lobbyMedallions } from '../ui/Medallion';
 import { text } from '../ui/text';
-import { COLOR, GAME_W, GAME_H, STAT_COLOR } from '../ui/theme';
-import { modelView } from '../ui/modelView';
+import { WOOD_COLOR as COLOR, GAME_W, GAME_H, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
+import { modelView, PEDESTAL_SPIN_SPEED } from '../ui/modelView';
 import { skinColorOf, skinPatternOf } from '../data/skins';
 import { net } from '../net/client';
 import { Modal } from '../ui/Modal';
@@ -31,11 +32,18 @@ export class MainMenuScene extends BaseScene {
   }
 
   create() {
-    this.setupScreen({ title: 'Арена', tab: 'menu' });
-    text(this, GAME_W / 2, 120, `ВЕРСИЯ ${__APP_VERSION__}${net.playerName ? ` · ИГРОК ${net.playerName.toUpperCase()}` : ''}`, { size: 18, color: COLOR.lightQuiet, letterSpacing: 1 }).setOrigin(0.5, 0);
-    text(this, GAME_W / 2, 142, 'Cuber The Game', { kind: 'display', size: 64, color: COLOR.title }).setOrigin(0.5, 0);
+    this.setupScreen({
+      title: 'Cuber The Game', titleY: 87, back: null,
+      kicker: `Прототип · Версия ${__APP_VERSION__}${net.playerName ? ` · Игрок ${net.playerName}` : ''}`,
+    });
 
-    // разделы — в верхних табах; здесь — активный боец и выход на арену
+    lobbyMedallions(this, {
+      character: () => this.openTab('characters'),
+      blueprint: () => this.openTab('blueprints'),
+      rating: () => this.openTab('rating'),
+      inventory: () => this.openTab('inventory'),
+      journal: () => this.showInbox(true),
+    });
     const c = activeCharacter(store.state);
     if (c && hasBlueprint(c.blueprintId)) this.activeFighter(c);
     else this.noFighter();
@@ -51,13 +59,15 @@ export class MainMenuScene extends BaseScene {
     const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
     const run = s.arenaRun;
     const broken = new Set(c.brokenBlocks);
-    const view = modelView(this, cx, 388, {
+    const view = modelView(this, cx, 346, {
       blocks: bp.blocks,
-      width: 360,
-      height: 240,
-      maxBlockPx: 36,
+      width: 495,
+      height: 218,
+      maxBlockPx: 46,
       interactive: true,
       yaw: FACE_RIGHT,
+      pedestal: true,
+      spinSpeed: PEDESTAL_SPIN_SPEED,
       colorOf: (i) => skinColorOf(c.blueprintId, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]],
       pattern: skinPatternOf(c.blueprintId, c.skinId),
       lookOf: (i) => (broken.has(i) ? 'broken' : 'solid'),
@@ -69,11 +79,8 @@ export class MainMenuScene extends BaseScene {
         return it ? itemModel(it.id, 'itemLevel' in it ? it.itemLevel : 1) : null;
       }),
     });
-    text(this, cx, 232, run ? 'В СЕРИИ АРЕНЫ' : 'АКТИВНЫЙ БОЕЦ', { size: 13, color: COLOR.lightQuiet, letterSpacing: 2 }).setOrigin(0.5, 0);
-    text(this, cx, 516, c.name, { kind: 'display', size: 28, color: COLOR.light }).setOrigin(0.5, 0);
-    const info = text(this, cx, 550, '', { size: 14, color: COLOR.lightQuiet });
-    // разбитые кубы бойца в серии сами не чинятся — красным сразу за строкой
-    const noRegen = text(this, cx, 550, '', { size: 14, color: COLOR.lose });
+    text(this, cx, 195, run ? 'В СЕРИИ АРЕНЫ' : 'АКТИВНЫЙ БОЕЦ', { size: 14, color: COLOR.lightQuiet, letterSpacing: 2 }).setOrigin(0.5, 0);
+    const plaque = fighterPlaque(this, cx, 488, 548, c.name);
     // кубы чинятся со временем — модель и подпись обновляются сами
     let shownBroken = c.brokenBlocks.join(',');
     const refresh = () => {
@@ -90,12 +97,10 @@ export class MainMenuScene extends BaseScene {
       const alive = cur.blockStats.length - cur.brokenBlocks.length;
       const all = fullRegenIn(st, cur, store.now());
       const regen = cur.brokenBlocks.length && !r && all !== null ? ` · все через ${mmss(all)}` : '';
-      info.setText(`${bp.name} · кубы ${alive}/${cur.blockStats.length}${regen}${r ? ` · бой ${r.fight}/${SERIES_LENGTH}` : ''}`);
-      noRegen.setText(cur.brokenBlocks.length && r ? ' · не чинятся, пока на арене' : '');
-      // строка и красная приписка — вместе по центру
-      const total = info.width + noRegen.width;
-      info.setX(cx - total / 2);
-      noRegen.setX(cx - total / 2 + info.width);
+      plaque.setDetails(
+        `${bp.name} · кубы ${alive}/${cur.blockStats.length}${regen}${r ? ` · бой ${r.fight}/${SERIES_LENGTH}` : ''}`,
+        cur.brokenBlocks.length && r ? ' · не чинятся, пока на арене' : '',
+      );
     };
     this.watch(refresh);
     this.time.addEvent({ delay: 1000, loop: true, callback: refresh });
@@ -109,25 +114,28 @@ export class MainMenuScene extends BaseScene {
         store.act('setActiveCharacter', next.uid);
         this.scene.restart();
       };
-      new ArrowButton(this, cx - 250, 388, -1, () => pick(-1));
-      new ArrowButton(this, cx + 250, 388, 1, () => pick(1));
-      text(this, cx, 574, `${k + 1} / ${chars.length}`, { size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
+      for (const d of [-1, 1]) {
+        new Button(this, cx + d * 275, 381, d < 0 ? '‹' : '›', {
+          variant: 'beige', width: 60, height: 52, size: 32, onClick: () => pick(d),
+        });
+      }
+      text(this, cx, 586, `${k + 1} / ${chars.length}`, { size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
     }
 
     // два вида серий: с ботами (при поражении всё остаётся) и с игроками (рейтинг; при поражении оружие и содержимое рюкзака пропадают).
     // Идёт серия — одна кнопка «Продолжить».
     if (run) {
       new Button(this, cx, 636, run.mode === 'players' ? 'Продолжить · игроки' : 'Продолжить серию', {
-        variant: 'brown', width: 380, height: 68, size: 30,
+        variant: 'brown', width: 380, height: 72, size: 28,
         onClick: () => this.go(SCENE.opponent, { charUid: run.charUid } satisfies OpponentSceneData),
       });
     } else {
       new Button(this, cx - 170, 636, 'С ботами', {
-        variant: 'brown', width: 320, height: 68, size: 34,
+        variant: 'wood', width: 320, height: 72, size: 26,
         onClick: () => this.go(SCENE.opponent, { charUid: c.uid } satisfies OpponentSceneData),
       });
       new Button(this, cx + 170, 636, 'С игроками', {
-        variant: 'brown', width: 320, height: 68, size: 34,
+        variant: 'brown', width: 320, height: 72, size: 26,
         onClick: () => this.go(SCENE.rivals),
       });
     }
@@ -137,9 +145,15 @@ export class MainMenuScene extends BaseScene {
   }
 
   /** Журнал нападений: кто вызывал бойца, пока игрока не было. Показывается один раз. */
-  private showInbox() {
+  private showInbox(manual = false) {
     const inbox = store.arena.inbox;
-    if (!inbox.length) return;
+    if (!inbox.length) {
+      if (manual) {
+        const m = new Modal(this, { title: 'Журнал арены', width: 460, height: 206 });
+        m.card.content.add(text(this, m.card.innerW / 2, 40, 'Новых нападений пока нет.', { size: 16 }).setOrigin(0.5));
+      }
+      return;
+    }
     const shown = inbox.slice(-6).reverse();
     const rewards = inbox.some((e) => e.reward);
     // закрытие окна — журнал прочитан: сервер кладёт награды в инвентарь и очищает журнал

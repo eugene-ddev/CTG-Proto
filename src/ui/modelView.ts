@@ -5,6 +5,7 @@ import { VoxelView, type VoxelViewOpts } from './VoxelView';
 import { VoxelView3D } from './VoxelView3D';
 
 export type ModelView = VoxelView | VoxelView3D;
+export const PEDESTAL_SPIN_SPEED = 30;
 
 let gl: boolean | undefined;
 

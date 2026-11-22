@@ -4,7 +4,7 @@ import Phaser from 'phaser';
 import { getItem } from '../data/catalog';
 import { itemDescription } from '../data/labels';
 import { gemInfo, type UpgradeTarget } from '../core/upgrade';
-import { store } from '../game/store';
+import { store as playerStore } from '../game/store';
 import { Button } from './Button';
 import { createItemIcon } from './ItemIcon';
 import { Modal } from './Modal';
@@ -15,7 +15,7 @@ import { COLOR } from './theme';
 const CELL = 76;
 const GAP = 14;
 
-export function openGemPicker(scene: Phaser.Scene, target: UpgradeTarget, cell: number) {
+export function openGemPicker(scene: Phaser.Scene, target: UpgradeTarget, cell: number, store = playerStore) {
   const info = gemInfo(store.state, target);
   if (!info || info.reason) return null;
   const current = info.gems[cell] ? getItem(info.gems[cell]) : null;

@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { FONT } from './fonts';
-import { COLOR } from './theme';
+import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
 
 type Kind = 'display' | 'body' | 'mono';
 
@@ -17,11 +17,12 @@ export interface TextOpts {
 /** Текст с чёткой отрисовкой при масштабировании канваса. */
 export function text(scene: Phaser.Scene, x: number, y: number, value: string, opts: TextOpts = {}) {
   const kind = opts.kind ?? 'body';
+  const wood = usesWoodTheme(scene);
   const t = scene.add.text(x, y, kind === 'display' ? value.toUpperCase() : value, {
-    fontFamily: FONT[kind],
+    fontFamily: wood && kind !== 'display' ? FONT.woodUi : FONT[kind],
     fontSize: `${opts.size ?? 16}px`,
     fontStyle: opts.weight ? String(opts.weight) : undefined,
-    color: opts.color ?? COLOR.ink,
+    color: opts.color ?? (wood ? WOOD_COLOR : COLOR).ink,
     align: opts.align ?? 'left',
     wordWrap: opts.wrap ? { width: opts.wrap, useAdvancedWrap: true } : undefined,
   });

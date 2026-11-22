@@ -7,38 +7,37 @@ import { BaseScene } from './BaseScene';
 import { SCENE, type BattleSceneData, type OpponentSceneData } from './keys';
 import { ARENA, getBlueprint, getItem, hasItem } from '../data/catalog';
 import type { CharacterBlueprint, EquipmentItem, Stat } from '../data/types';
-import { STAT_SHORT, itemDescription, itemRows } from '../data/labels';
-import { isDisabled } from '../core/battle';
-import { Slot } from '../ui/Slot';
+import { BlockChip, Slot } from '../ui/Slot';
 import { attachTooltip } from '../ui/Tooltip';
-import { withUpgrade } from '../ui/upgradeTip';
 import { createItemIcon } from '../ui/ItemIcon';
 import { hintIcon } from '../ui/HintIcon';
-import { weaponRow } from '../ui/WeaponRow';
-import { THRESHOLDS, createFighter, critOf, digPreview, dodgeOf, hasAliveCube, normalizeTarget, perkOf, slotDamageValue, type Fighter } from '../core/battle';
-import { armorAbsorb, bagSlots, itemOf, rucksackItemId } from '../core/character';
+import { fighterCard } from '../ui/FighterCard';
+import { createFighter, digPreview, normalizeTarget, type Fighter } from '../core/battle';
+import { bagSlots, itemOf, rucksackItemId } from '../core/character';
 import { type Opponent } from '../core/opponent';
 import { randomSeed } from '../core/rng';
 import type { CharacterState } from '../core/state';
 import { store } from '../game/store';
 import { Button } from '../ui/Button';
-import { Card, dottedLine } from '../ui/Panel';
 import { text } from '../ui/text';
 import { TEX } from '../ui/textures';
-import { COLOR, GAME_W, STAT_COLOR } from '../ui/theme';
-import { modelView, type ModelView } from '../ui/modelView';
+import { WOOD_COLOR as COLOR, GAME_W } from '../ui/theme';
+import type { ModelView } from '../ui/modelView';
 import { Modal } from '../ui/Modal';
 import { openRucksack } from '../ui/RucksackModal';
-import { FACE_LEFT, FACE_RIGHT } from '../render/anim';
-import { skinColorOf, skinPatternOf } from '../data/skins';
+import { woodCard } from '../ui/woodTextures';
 
 /** Плашки приоритета атаки. */
-// шесть плашек приоритета — на всю ширину экрана (40…1240)
-const CHIP_W = 190;
-const CHIP_H = 52;
-const CHIP_STEP = 202;
-const CHIP_X0 = 40;
-const CHIP_Y = 580;
+const FOCUS_X = 40;
+const FOCUS_Y = 532;
+const FOCUS_W = GAME_W - 2 * FOCUS_X;
+const FOCUS_H = 90;
+const CHIP_X0 = FOCUS_X + 24;
+const CHIP_GAP = 10;
+const CHIP_W = (FOCUS_W - 48 - 5 * CHIP_GAP) / 6;
+const CHIP_H = 46;
+const CHIP_STEP = CHIP_W + CHIP_GAP;
+const CHIP_Y = FOCUS_Y + FOCUS_H / 2;
 const TITLE_Y = 54;
 const FOOTER_Y = 656;
 const ICON_BUTTON_W = 60;
@@ -126,14 +125,12 @@ export class OpponentScene extends BaseScene {
     const me = createFighter('player', playerFighterInput(c));
 
     // свой боец слева, противник справа — лицом друг к другу
-    this.fighterCard(40, 'Твой боец', me, bp.name, c.equipment.map((e) => (e && hasItem(e.itemId) ? (itemOf(e) as EquipmentItem).itemLevel : null)));
-    const ec = this.fighterCard(650, pvp ? `Игрок ${pvp.name}` : 'Противник', enemy, this.opp.pattern, this.opp.weaponLevels);
+    fighterCard(this, 40, 132, 590, 372, 'Твой боец', me, bp.name, c.equipment.map((e) => (e && hasItem(e.itemId) ? (itemOf(e) as EquipmentItem).itemLevel : null)));
+    const ec = fighterCard(this, 650, 132, 590, 372, pvp ? `Игрок ${pvp.name}` : 'Противник', enemy, this.opp.pattern, this.opp.weaponLevels);
     this.enemyView = ec.view;
     this.enemyF = enemy;
     this.highlight = null;
     this.preview = [];
-    const disabled = THRESHOLDS.stats.filter((s) => isDisabled(enemy, s));
-    if (disabled.length) ec.card.setAside(`${enemy.aliveBlocks} куб. · откл.: ${disabled.map((s) => STAT_SHORT[s]).join(', ')}`);
     // полоса пути — над моделью; модель можно вращать, поэтому перерисовка каждый кадр
     this.pathGfx = this.add.graphics().setDepth(5);
     const follow = () => this.drawPath();
@@ -141,11 +138,12 @@ export class OpponentScene extends BaseScene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.events.off(Phaser.Scenes.Events.UPDATE, follow));
 
     // приоритет атаки: горизонтальные плашки, порядок меняется перетаскиванием
-    const priority = text(this, CHIP_X0, 530, 'ПРИОРИТЕТ АТАКИ', { kind: 'display', size: 23, color: COLOR.title }).setOrigin(0, 0.5);
+    const priority = text(this, FOCUS_X, 518, 'ПРИОРИТЕТ АТАКИ', { kind: 'display', size: 23, color: COLOR.title }).setOrigin(0, 0.5);
     hintIcon(this, priority.x + priority.width + 18, priority.y, () => ({
       title: 'Приоритет атаки',
       note: 'Перетащи плашки, чтобы задать порядок. Боец атакует спереди в сторону кубов самой левой доступной статы. Наведи на плашку, чтобы подсветить её кубы. Белая линия покажет порядок разбития.',
     }), 0x8a6a48).setScale(1.4);
+    woodCard(this, FOCUS_W, FOCUS_H, 0.32).setPosition(FOCUS_X, FOCUS_Y);
     this.targetRows = this.add.container(0, 0);
     this.renderTarget(c, enemy);
 
@@ -166,7 +164,7 @@ export class OpponentScene extends BaseScene {
     const bagCells = bagSlots(c);
     if (bagCells.length) bagBtn.addAt(text(this, 24, 20, `${bagCells.filter(Boolean).length}/${bagCells.length}`, { kind: 'mono', size: 10, weight: 700, color: COLOR.ink }).setOrigin(1, 1), bagBtn.getIndex(bagBtn.hit));
     attachTooltip(bagBtn.hit, () => ({ title: 'Рюкзак и зелья', note: 'Выпить зелье, сменить оружие, улучшить зелья и рюкзак.' }));
-    const rewards = new Button(this, GAME_W - CHIP_X0 - ICON_BUTTON_W / 2, FOOTER_Y, '', {
+    const rewards = new Button(this, GAME_W - FOCUS_X - ICON_BUTTON_W / 2, FOOTER_Y, '', {
       variant: 'beige', width: ICON_BUTTON_W, height: ICON_BUTTON_H, onClick: () => this.showSeriesRewards(),
     });
     const chest = this.add.graphics({ y: -2 });
@@ -236,6 +234,7 @@ export class OpponentScene extends BaseScene {
     m.card.content.add(new Button(this, w / 2 - 115, 130, 'Остаться', { variant: 'beige', width: 210, height: 48, size: 20, onClick: () => m.close() }));
     m.card.content.add(
       new Button(this, w / 2 + 115, 130, 'Забрать и выйти', {
+        variant: 'success',
         width: 210,
         height: 48,
         size: 18,
@@ -285,93 +284,6 @@ export class OpponentScene extends BaseScene {
     g.fillStyle(0xffffff, 1).fillCircle(first.x, first.y, 3.5);
   }
 
-  /** Карточка бойца: слева модель (без оружия), под ней ячейки снаряжения, справа оружие с уроном и боевые статы. Возвращает модель. */
-  private fighterCard(x: number, title: string, f: Fighter, sub: string, levels: Array<number | null>): { view: ModelView; card: Card; x0: number; w: number } {
-    const card = new Card(this, x, 132, 590, 372, { title, aside: `${f.aliveBlocks} куб.` });
-    const c = card.content;
-    const w = card.innerW;
-    const bp = getBlueprint(f.blueprintId);
-    const mw = 262;
-    // под моделью — ячейки снаряжения: наведи, чтобы посмотреть предмет
-    const SLOT = 44;
-    const modelH = card.innerH - SLOT - 30;
-    const view = modelView(this, mw / 2, modelH / 2 - 4, {
-      blocks: bp.blocks, width: mw - 24, height: modelH - 10, maxBlockPx: 26, interactive: true, showFront: true,
-      colorOf: (i) => skinColorOf(f.blueprintId, f.skinId, i) ?? STAT_COLOR[f.blocks[i].stat],
-      pattern: skinPatternOf(f.blueprintId, f.skinId),
-      lookOf: (i) => (f.blocks[i].alive ? 'solid' : 'broken'),
-      yaw: f.side === 'enemy' ? FACE_LEFT : FACE_RIGHT,
-      // без оружия на модели: на превью важны кубы и путь раскопки, оружие — в ячейках под моделью
-    });
-    c.add(view);
-    const gap = Math.min(8, (mw - 12 - f.slots.length * SLOT) / Math.max(1, f.slots.length - 1));
-    const rowW = f.slots.length * SLOT + (f.slots.length - 1) * gap;
-    f.slots.forEach((sl, i) => {
-      const item = sl.item;
-      const label = sl.type === 'Hand' ? (sl.isLeftHand ? 'Л' : 'П') : 'А';
-      const cell = new Slot(this, (mw - rowW) / 2 + SLOT / 2 + i * (SLOT + gap), card.innerH - SLOT / 2 - 4, {
-        size: SLOT,
-        label,
-        tooltip: () =>
-          item
-            ? withUpgrade({ title: item.name, rows: itemRows(item).map((r) => [r.label, r.value, r.color] as [string, string, string?]), note: itemDescription(item) }, item)
-            : { title: sl.type === 'Hand' ? 'Пустая рука' : 'Пустой слот артефакта', note: sl.type === 'Hand' ? 'Кулаком бьёт, только если оружия нет ни в одной руке.' : undefined },
-      });
-      if (item) cell.setContent(createItemIcon(this, item, SLOT - 14)).setItemGems(item);
-      c.add(cell);
-    });
-    const x0 = mw + 16;
-    const iw = w - x0;
-    c.add(text(this, x0, 0, f.name, { kind: 'display', size: 22 }));
-    const subText = text(this, x0, 28, sub, { size: 13, color: COLOR.inkQuiet, wrap: iw });
-    c.add(subText);
-    let y = Math.max(52, 28 + subText.height + 6);
-    c.add(dottedLine(this, x0, y, w));
-    y += 8;
-    f.slots.forEach((s, i) => {
-      if (s.type !== 'Hand' && !s.item) return;
-      const dmg = slotDamageValue(f, s);
-      const label = s.type === 'Hand' ? (s.isLeftHand ? 'Л' : 'П') : 'А';
-      // пустая рука бьёт кулаком, только если оружия нет ни в одной руке (0.0.54) — иначе «пусто»
-      const a = s.ability;
-      const hit = !!a && a.type !== 'ApplyEffect';
-      const made = weaponRow(this, x0, y, iw, {
-        label,
-        name: s.item ? s.item.name : a ? 'Кулак' : 'пусто',
-        level: s.item ? levels[i] : null,
-        empty: !a,
-        ...(a ? { cooldown: a.cooldown } : {}),
-        // число ударов — с учётом свойства уровня (кинжал ур. 2–3 бьёт трижды)
-        ...(hit ? { damage: dmg, hits: perkOf(s.item).hits ?? a.hits } : a ? { cost: `${a.manaCost} маны` } : {}),
-      });
-      c.add(made.row);
-      y += made.height;
-    });
-    y += 4;
-    c.add(dottedLine(this, x0, y, w));
-    y += 8;
-    const critOff = !hasAliveCube(f, 'Strength') ? 'Нет живых кубов Силы.' : critOf(f) === 0 ? (f.cubeTotals.Luck === 0 ? 'Нет кубов Удачи.' : 'Удача отключена: разбито больше половины её кубов.') : '';
-    const dodgeOff = !hasAliveCube(f, 'Dexterity') ? 'Нет живых кубов Ловкости.' : dodgeOf(f) === 0 ? 'Ловкость отключена: разбито больше половины её кубов.' : '';
-    const rows: Array<[string, string, string?, { title: string; note: string }?]> = [
-      ...(f.side === 'player' && f.aliveBlocks < f.blocks.length
-        ? ([['Разбито', `${f.blocks.length - f.aliveBlocks}`, COLOR.lose, { title: 'Разбитые кубы', note: 'Между боями кубы можно восстановить встроенными зельями.' }]] as Array<[string, string, string?, { title: string; note: string }?]>)
-        : []),
-      critOff ? ['Крит', '0%', COLOR.lose, { title: 'Крита нет', note: `${critOff} Крит работает, пока есть хотя бы один живой куб Силы и не отключена Удача.` }] : ['Крит', pct(critOf(f))],
-      dodgeOff ? ['Уворот', '0%', COLOR.lose, { title: 'Уворота нет', note: `${dodgeOff} Уворот работает, пока есть хотя бы один живой куб Ловкости.` }] : ['Уворот', pct(dodgeOf(f))],
-      ['Выносливость', `${Math.round(f.maxStamina)}`],
-      ['Мана', `${Math.round(f.maxMana)}`],
-      ['Броня режет', pct(armorAbsorb(f.stats.Armor))],
-    ];
-    for (const [k, v, color, hint] of rows) {
-      c.add(text(this, x0, y, k, { size: 13 }));
-      const valueText = text(this, w, y, v, { kind: 'mono', size: 13, ...(color ? { color } : {}) }).setOrigin(1, 0);
-      c.add(valueText);
-      if (hint) c.add(hintIcon(this, w - valueText.width - 12, y + 8, () => hint));
-      y += 19;
-    }
-    return { view, card, x0, w };
-  }
-
   /** Плашки стат в ряд: номер, цвет, название, сколько таких кубов у противника. Перетаскиванием меняется порядок. */
   private renderTarget(c: CharacterState, enemy: Fighter) {
     this.targetRows.removeAll(true);
@@ -381,12 +293,19 @@ export class OpponentScene extends BaseScene {
     const order = [...available, ...saved.filter((s) => !present(s))];
     const lastAvailable = available.length - 1;
     const slotX = (k: number) => CHIP_X0 + CHIP_W / 2 + k * CHIP_STEP;
-    const chips = new Map<Stat, { box: Phaser.GameObjects.Container; num: Phaser.GameObjects.Text }>();
+    const chips = new Map<Stat, { box: BlockChip; arrows: Button[] }>();
     let dragging = false;
+    const saveOrder = () => {
+      // Позиции отсутствующих статов пригодятся в бою с другим противником.
+      let i = 0;
+      store.act('setTarget', c.uid, saved.map((stat) => present(stat) ? order[i++] : stat));
+    };
     const layout = (except?: Stat) => {
       order.forEach((s, k) => {
         const ch = chips.get(s)!;
-        ch.num.setText(String(k + 1));
+        ch.box.setRank(k + 1);
+        ch.arrows[0]?.setEnabled(k > 0);
+        ch.arrows[1]?.setEnabled(k < lastAvailable);
         if (s === except) return;
         this.tweens.killTweensOf(ch.box);
         this.tweens.add({ targets: ch.box, x: slotX(k), duration: 140, ease: 'Cubic.easeOut' });
@@ -395,24 +314,26 @@ export class OpponentScene extends BaseScene {
     };
     order.forEach((s, k) => {
       const n = enemy.cubeTotals[s];
-      const box = this.add.container(slotX(k), CHIP_Y);
-      const g = this.add.graphics();
-      const draw = (hot: boolean) => {
-        g.clear();
-        g.fillStyle(COLOR.slotDark, 1).fillRoundedRect(-CHIP_W / 2, -CHIP_H / 2, CHIP_W, CHIP_H, 5);
-        g.lineStyle(2, hot ? COLOR.highlight : COLOR.slotDarkBorder, 1).strokeRoundedRect(-CHIP_W / 2, -CHIP_H / 2, CHIP_W, CHIP_H, 5);
-        g.fillStyle(STAT_COLOR[s], 1).fillRect(-CHIP_W / 2 + 22, -10, 20, 20);
-      };
-      draw(false);
-      const num = text(this, -CHIP_W / 2 + 7, -CHIP_H / 2 + 3, String(k + 1), { kind: 'mono', size: 11, color: COLOR.light });
-      const short = text(this, -CHIP_W / 2 + 50, -7, STAT_SHORT[s], { kind: 'display', size: 22, color: '#ffffff' }).setOrigin(0, 0.5);
-      const cnt = text(this, -CHIP_W / 2 + 50, 12, n ? `${n} куб.` : 'нет', { size: 11, color: n ? COLOR.light : COLOR.lightQuiet }).setOrigin(0, 0.5);
-      box.add([g, num, short, cnt]);
+      const box = new BlockChip(this, slotX(k), CHIP_Y, s, k + 1, CHIP_W, CHIP_H, n);
       this.targetRows.add(box);
-      chips.set(s, { box, num });
+      const arrows: Button[] = [];
+      chips.set(s, { box, arrows });
       if (!n) return;
-      const grip = text(this, CHIP_W / 2 - 12, 8, '⋮⋮', { size: 14, color: COLOR.lightQuiet }).setOrigin(0.5);
-      box.add(grip);
+      for (const d of [-1, 1]) {
+        const button = new Button(this, d < 0 ? 38 : 71, 0, d < 0 ? '‹' : '›', {
+          variant: 'wood', width: 30, height: 29, size: 19,
+          onClick: () => {
+            const from = order.indexOf(s);
+            const to = from + d;
+            if (to < 0 || to > lastAvailable) return;
+            [order[from], order[to]] = [order[to], order[from]];
+            layout();
+            saveOrder();
+          },
+        }).setEnabled(d < 0 ? k > 0 : k < lastAvailable);
+        arrows.push(button);
+        box.add(button);
+      }
       box.setSize(CHIP_W, CHIP_H).setInteractive({ draggable: true, useHandCursor: true });
       // наведение — подсветка кубов этой статы у противника
       box.on('pointerover', () => this.setHighlight(s));
@@ -424,7 +345,7 @@ export class OpponentScene extends BaseScene {
         this.targetRows.bringToTop(box);
         this.tweens.killTweensOf(box);
         box.setScale(1.06);
-        draw(true);
+        box.setGrabbed(true);
         this.input.setDefaultCursor('grabbing');
       });
       box.on('drag', (_p: Phaser.Input.Pointer, dragX: number) => {
@@ -440,14 +361,12 @@ export class OpponentScene extends BaseScene {
       box.on('dragend', () => {
         dragging = false;
         box.setScale(1);
-        draw(false);
+        box.setGrabbed(false);
         this.input.setDefaultCursor('default');
         this.tweens.add({ targets: box, x: slotX(order.indexOf(s)), duration: 120, ease: 'Cubic.easeOut' });
         layout(s);
         this.setHighlight(null);
-        // Позиции отсутствующих статов пригодятся в бою с другим противником.
-        let i = 0;
-        store.act('setTarget', c.uid, saved.map((stat) => present(stat) ? order[i++] : stat));
+        saveOrder();
       });
     });
     this.updatePreview(order, enemy);

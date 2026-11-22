@@ -3,8 +3,9 @@ import Phaser from 'phaser';
 import { store } from '../game/store';
 import { net, type LeaderRow, type LeaderboardView } from '../net/client';
 import { Card } from '../ui/Panel';
+import { Pager } from '../ui/Pager';
 import { text } from '../ui/text';
-import { COLOR } from '../ui/theme';
+import { WOOD_COLOR as COLOR } from '../ui/theme';
 import { BaseScene } from './BaseScene';
 import { SCENE } from './keys';
 
@@ -39,7 +40,7 @@ export class LeaderboardScene extends BaseScene {
     const w = card.innerW;
     const c = card.content;
     card.setAside(`игроков: ${view.total}${view.me ? ` · твоё место: ${view.me.rank}` : ''}`);
-    const cols = { rank: 36, name: 70, rating: w - 300, wins: w - 180, losses: w - 60 };
+    const cols = { rank: 50, name: 82, rating: w - 300, wins: w - 180, losses: w - 60 };
     const head = (x: number, label: string, right = false) => c.add(text(this, x, 0, label, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(right ? 1 : 0, 0));
     head(cols.rank, 'МЕСТО', true);
     head(cols.name, 'ИГРОК');
@@ -79,18 +80,8 @@ export class LeaderboardScene extends BaseScene {
         view.around.slice(0, Math.max(0, Math.floor((card.innerH - 70 - y) / ROW_H))).forEach((r, k) => row(r, y + k * ROW_H));
       }
       if (pages > 1) {
-        const py = card.innerH - 42;
-        body.add(text(this, w / 2, py, `${this.page + 1} / ${pages}`, { size: 13, color: COLOR.inkQuiet }).setOrigin(0.5));
-        const nav = (x: number, label: string, d: number) => {
-          const t = text(this, x, py, label, { size: 20 }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-          t.on('pointerup', () => {
-            this.page += d;
-            draw();
-          });
-          body.add(t);
-        };
-        nav(w / 2 - 50, '◀', -1);
-        nav(w / 2 + 50, '▶', 1);
+        const pager = new Pager(this, w / 2, card.innerH - 42, (p) => { this.page = p; draw(); });
+        body.add(pager.set(this.page, pages));
       }
     };
     draw();

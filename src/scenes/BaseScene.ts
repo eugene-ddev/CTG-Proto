@@ -8,7 +8,7 @@ import { Modal } from '../ui/Modal';
 import { isTyping } from '../ui/TextField';
 import { attachTooltip } from '../ui/Tooltip';
 import { text } from '../ui/text';
-import { COLOR, GAME_W } from '../ui/theme';
+import { COLOR, GAME_W, WOOD_COLOR, setWoodTheme } from '../ui/theme';
 import { canUseFullscreen, toggleFullscreen } from '../mobile';
 import { SCENE, type SceneKey } from './keys';
 import { store } from '../game/store';
@@ -30,8 +30,11 @@ export interface HeaderOpts {
   subtitle?: string;
   /** Куда ведёт кнопка «Назад» и ESC. null — кнопки нет. */
   back?: SceneKey | null;
+  backData?: object;
   /** Активная вкладка верхнего меню. С ней вместо заголовка и «В меню» — табы на все разделы. */
   tab?: NavTab;
+  /** Шапка показывает навигацию для предпросмотра отдельного экрана в UI-ките. */
+  preview?: boolean;
 }
 
 export type NavTab = 'menu' | 'inventory' | 'blueprints' | 'characters' | 'arena' | 'rating';
@@ -50,39 +53,42 @@ const NAV_GAP = 8;
 const FADE_MS = 140;
 const CRAFT_TARGET_KEY = 'craft.target';
 
-/** Общая основа экранов: фон-сетка, шапка, переходы с затемнением. */
+/** Общая основа экранов: фон, шапка, переходы с затемнением. */
 export abstract class BaseScene extends Phaser.Scene {
   private leaving = false;
 
   protected setupScreen(opts: HeaderOpts) {
     this.leaving = false;
+    setWoodTheme(this, true);
     // контекст сборки живёт только в «Чертежах» и крафте — любой другой экран его сбрасывает
-    if (this.scene.key !== SCENE.blueprints && this.scene.key !== SCENE.craft) this.setCraftTarget(null);
+    if (!opts.preview && this.scene.key !== SCENE.blueprints && this.scene.key !== SCENE.craft) this.setCraftTarget(null);
     drawArenaBackground(this);
     this.cameras.main.fadeIn(FADE_MS, 0, 0, 0);
 
     if (opts.tab) {
-      this.navTabs(opts.tab);
+      this.navTabs(opts.tab, opts.preview);
       // заголовок — активная вкладка; строка под табами — кикер и подзаголовок
       const sub = [opts.kicker, opts.subtitle].filter(Boolean).join(' · ');
-      if (sub) text(this, GAME_W / 2, 98, sub, { size: 17, color: COLOR.light }).setOrigin(0.5, 0);
+      if (sub) text(this, GAME_W / 2, 98, sub, { size: 17, color: WOOD_COLOR.light }).setOrigin(0.5, 0);
     } else {
-      if (opts.kicker) text(this, GAME_W / 2, 26, opts.kicker, { size: 18, color: COLOR.lightQuiet, letterSpacing: 1 }).setOrigin(0.5, 0);
-      text(this, GAME_W / 2, opts.titleY ?? 46, opts.title, { kind: 'display', size: 52, color: COLOR.title }).setOrigin(0.5, 0);
-      if (opts.subtitle) text(this, GAME_W / 2, 108, opts.subtitle, { size: 18, color: COLOR.light }).setOrigin(0.5, 0);
+      if (opts.kicker) text(this, GAME_W / 2, 26, opts.kicker, { size: 18, color: WOOD_COLOR.lightQuiet, letterSpacing: 1 }).setOrigin(0.5, 0);
+      text(this, GAME_W / 2, opts.titleY ?? 46, opts.title, { kind: 'display', size: 52, color: WOOD_COLOR.title })
+        .setOrigin(0.5, 0).setStroke('#281509', 4);
+      if (opts.subtitle) text(this, GAME_W / 2, 108, opts.subtitle, { size: 18, color: WOOD_COLOR.light }).setOrigin(0.5, 0);
     }
 
     const back = opts.back === undefined ? (opts.tab ? null : SCENE.menu) : opts.back;
     if (back) {
-      new Button(this, 96, 52, back === SCENE.menu ? 'В меню' : 'Назад', {
+      const leave = () => this.go(back, opts.backData);
+      new Button(this, 96, 52, back === SCENE.uiKit ? 'К UI-киту' : back === SCENE.menu ? 'В меню' : 'Назад', {
         variant: 'beige',
         width: 150,
         height: 46,
-        onClick: () => this.go(back),
+        onClick: leave,
       });
       this.input.keyboard?.on('keydown-ESC', () => {
         // открытая модалка сама обработает ESC
-        if (!this.children.list.some((c) => c instanceof Modal) && !isTyping(this)) this.go(back);
+        if (!this.children.list.some((c) => c instanceof Modal) && !isTyping(this)) leave();
       });
     }
     if (canUseFullscreen()) {
@@ -106,20 +112,20 @@ export abstract class BaseScene extends Phaser.Scene {
   }
 
   /** Верхнее меню-табы: из любого раздела в любой. */
-  private navTabs(active: NavTab) {
+  private navTabs(active: NavTab, preview = false) {
     const x0 = GAME_W / 2 - (NAV.length * NAV_W + (NAV.length - 1) * NAV_GAP) / 2 + NAV_W / 2;
     NAV.forEach(([tab, label], i) => {
       const on = tab === active || (tab === 'menu' && active === 'arena');
-      const run = store.state.arenaRun;
+      const run = preview ? null : store.state.arenaRun;
       const caption = tab === 'menu' && run ? `Арена · бой ${run.fight}` : label;
       const b = new Button(this, x0 + i * (NAV_W + NAV_GAP), 46, caption, {
-        variant: on ? 'brown' : 'beige',
+        variant: on ? 'brown' : 'wood',
         width: NAV_W,
-        height: 50,
+        height: 54,
         size: caption.length > 10 ? 17 : 22,
         onClick: () => this.openTab(tab),
       });
-      b.setDepth(1);
+      b.setDepth(1).setEnabled(!preview || on);
     });
   }
 
@@ -208,9 +214,9 @@ export abstract class BaseScene extends Phaser.Scene {
   }
 
   /** Вызвать fn сейчас и при каждом изменении состояния; отписка — при выходе из сцены. */
-  protected watch(fn: (s: PlayerState) => void) {
-    fn(store.state);
-    const unsub = store.subscribe(fn);
+  protected watch(fn: (s: PlayerState) => void, source = store) {
+    fn(source.state);
+    const unsub = source.subscribe(fn);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, unsub);
   }
 

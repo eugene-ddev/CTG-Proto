@@ -6,7 +6,7 @@ import { Tooltip } from './Tooltip';
 import { isDragRelease } from './dragGuard';
 
 export interface ModalOpts {
-  title: string;
+  title?: string;
   width?: number;
   height?: number;
   onClose?: () => void;

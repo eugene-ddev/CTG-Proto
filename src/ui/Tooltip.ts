@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { isDragRelease, setDragging } from './dragGuard';
 import { panel, dottedLine } from './Panel';
 import { text } from './text';
-import { COLOR, DEPTH, GAME_W, GAME_H } from './theme';
+import { COLOR, DEPTH, GAME_W, GAME_H, WOOD_COLOR, usesWoodTheme } from './theme';
 import { createSpreadView } from './SpreadView';
 import { PATTERN_LABEL } from '../data/labels';
 import type { WeaponPattern, WeaponPerk } from '../data/types';
@@ -77,18 +77,24 @@ export class Tooltip {
     const altHint = base.alt ? (content === base ? `Зажми Alt — ${base.altLabel ?? 'подробнее'}` : null) : null;
     this.root.removeAll(true);
     const s = this.scene;
+    const wood = usesWoodTheme(s);
+    const palette = wood ? WOOD_COLOR : COLOR;
     const pad = 14;
     const items: Phaser.GameObjects.GameObject[] = [];
     let cy = pad;
 
     if (content.title) {
-      items.push(text(s, pad, cy - 2, content.title, { kind: 'display', size: 20 }));
-      cy += 28;
+      const title = text(s, pad, cy - 2, content.title, {
+        kind: wood ? 'body' : 'display', size: wood ? 18 : 20, weight: wood ? 700 : undefined,
+        wrap: wood ? WIDTH - pad * 2 : undefined,
+      });
+      items.push(title);
+      cy += wood ? title.height + 10 : 28;
     }
     for (const [label, value, color] of content.rows ?? []) {
-      const l = text(s, pad, cy, label.toUpperCase(), { size: 13, color: COLOR.inkQuiet });
+      const l = text(s, pad, cy, label.toUpperCase(), { size: 13, color: palette.inkQuiet });
       items.push(l);
-      const v = text(s, WIDTH - pad, cy - 1, value, { kind: 'mono', size: 14, color: color ?? COLOR.ink }).setOrigin(1, 0);
+      const v = text(s, WIDTH - pad, cy - 1, value, { kind: 'mono', size: 14, color: color ?? palette.ink }).setOrigin(1, 0);
       if (v.width > WIDTH - pad * 2 - l.width - 12) {
         // длинное значение не влезает справа от метки — переносим под неё, по ширине тултипа
         v.setOrigin(0, 0).setPosition(pad, cy + 18).setWordWrapWidth(WIDTH - pad * 2, true).setLineSpacing(2);
@@ -103,11 +109,11 @@ export class Tooltip {
     if (content.strike) {
       const { pattern, perk, desc } = content.strike;
       cy += 2;
-      items.push(text(s, pad, cy, `УДАР · ${PATTERN_LABEL[pattern].toUpperCase()}`, { size: 13, color: COLOR.inkQuiet }));
+      items.push(text(s, pad, cy, `УДАР · ${PATTERN_LABEL[pattern].toUpperCase()}`, { size: 13, color: palette.inkQuiet }));
       cy += 18;
       items.push(createSpreadView(s, WIDTH / 2, cy + 46, WIDTH - pad * 2, 92, pattern, perk));
       cy += 96;
-      const d = text(s, pad, cy, desc, { size: 12, color: COLOR.ink, wrap: WIDTH - pad * 2 });
+      const d = text(s, pad, cy, desc, { size: 12, color: palette.ink, wrap: WIDTH - pad * 2 });
       items.push(d);
       cy += d.height + 4;
     }
@@ -117,7 +123,7 @@ export class Tooltip {
         items.push(dottedLine(s, pad, cy, WIDTH - pad, 0x9a7a58));
         cy += 10;
       }
-      const color = lv.on ? COLOR.ink : LEVEL_PALE;
+      const color = lv.on ? palette.ink : LEVEL_PALE;
       items.push(text(s, pad, cy, lv.label, { size: 14, weight: 700, color }));
       cy += 22;
       items.push(createSpreadView(s, WIDTH / 2, cy + 38, WIDTH - pad * 2, 76, lv.pattern, lv.perk).setAlpha(lv.on ? 1 : 0.45));
@@ -128,13 +134,13 @@ export class Tooltip {
     }
     if (content.note) {
       cy += 4;
-      const n = text(s, pad, cy, content.note, { size: 13, color: COLOR.inkQuiet, wrap: WIDTH - pad * 2 });
+      const n = text(s, pad, cy, content.note, { size: 13, color: palette.inkQuiet, wrap: WIDTH - pad * 2 });
       items.push(n);
       cy += n.height;
     }
     if (altHint) {
       cy += 6;
-      const n = text(s, pad, cy, altHint, { size: 12, color: COLOR.inkQuiet, wrap: WIDTH - pad * 2 }).setAlpha(0.8);
+      const n = text(s, pad, cy, altHint, { size: 12, color: palette.inkQuiet, wrap: WIDTH - pad * 2 }).setAlpha(0.8);
       items.push(n);
       cy += n.height;
     }

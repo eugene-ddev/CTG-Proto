@@ -40,9 +40,9 @@ const maxStack = (itemId: string) => maxStackOf(itemId);
 
 export const freshState = () => createInitialState(START, BLUEPRINTS.map((b) => b.id), maxStack, ITEMS.map((i) => i.id));
 
-class Store {
+export class Store {
   /** localStorage — только для отладочных настроек; прогресс хранится на сервере. */
-  private storage: KeyValueStorage | null = browserStorage();
+  private storage: KeyValueStorage | null;
   private listeners = new Set<Listener>();
   private statusListeners = new Set<(s: SyncStatus) => void>();
   private current: PlayerState;
@@ -60,10 +60,11 @@ class Store {
   /** Рейтинг, счёт и журнал нападений — отдельная запись на сервере (не часть состояния). */
   private profile: ArenaProfile = freshArenaProfile();
 
-  constructor() {
-    setSeriesRetries(this.debug.retries ?? null);
+  constructor(initial?: PlayerState) {
+    this.storage = initial ? null : browserStorage();
+    if (!initial) setSeriesRetries(this.debug.retries ?? null);
     // до входа — стартовое состояние (тесты и экран входа); после входа его заменяет hydrate
-    this.current = freshState();
+    this.current = initial ?? freshState();
   }
 
   /** Состояние с сервера после входа. */

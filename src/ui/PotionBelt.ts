@@ -21,6 +21,7 @@ export interface PotionBeltOptions {
   selected?: Stat | null;
   /** На экране персонажа клик выбирает зелье для правой колонки; без него — выпить. */
   onSelect?: (stat: Stat) => void;
+  playerStore?: typeof store;
 }
 
 /** Шесть встроенных зелий бойца с текущими зарядами. */
@@ -43,7 +44,7 @@ export function potionBelt(scene: Phaser.Scene, c: CharacterState, x: number, y:
       }),
       onClick: () => {
         if (opts.onSelect) opts.onSelect(stat);
-        else store.act('drinkPotion', c.uid, stat);
+        else (opts.playerStore ?? store).act('drinkPotion', c.uid, stat);
         onChange?.();
       },
     });

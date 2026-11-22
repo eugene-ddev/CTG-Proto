@@ -1,7 +1,8 @@
 import Phaser from 'phaser';
 import { panel } from './Panel';
+import { FONT } from './fonts';
 import { text } from './text';
-import { COLOR } from './theme';
+import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
 
 export interface TextFieldOpts {
   width: number;
@@ -33,6 +34,8 @@ export class TextField extends Phaser.GameObjects.Container {
   private readonly label: Phaser.GameObjects.Text;
   private readonly caret: Phaser.GameObjects.Rectangle;
   private readonly frame: Phaser.GameObjects.Graphics;
+  private readonly wood: boolean;
+  private readonly inset: number;
   private blink?: Phaser.Time.TimerEvent;
   /** Перефокус настоящего поля: его blur — не потеря фокуса. */
   private refocusing = false;
@@ -41,9 +44,17 @@ export class TextField extends Phaser.GameObjects.Container {
   constructor(scene: Phaser.Scene, x: number, y: number, private opts: TextFieldOpts) {
     super(scene, x, y);
     const h = opts.height ?? 40;
+    this.wood = usesWoodTheme(scene);
+    this.inset = this.wood ? 17 : 12;
     this.value = opts.value ?? '';
-    this.add(panel(scene, 0, 0, opts.width, h, 'insetLight'));
-    this.label = text(scene, 12, h / 2, '', { size: 18, color: COLOR.ink }).setOrigin(0, 0.5);
+    if (this.wood) {
+      this.add([
+        panel(scene, 0, 0, opts.width, h, 'brown'),
+        panel(scene, 7, 6, opts.width - 14, h - 12, 'insetLight'),
+      ]);
+    } else this.add(panel(scene, 0, 0, opts.width, h, 'insetLight'));
+    this.label = text(scene, this.inset, h / 2, '', { size: 19, weight: 500, color: COLOR.ink })
+      .setFontFamily(FONT.body).setOrigin(0, 0.5);
     this.caret = scene.add.rectangle(0, h / 2, 2, h - 16, 0x4a2a12).setOrigin(0, 0.5).setVisible(false);
     this.frame = scene.add.graphics();
     const hit = scene.add.zone(0, 0, opts.width, h).setOrigin(0).setInteractive({ useHandCursor: true });
@@ -138,6 +149,7 @@ export class TextField extends Phaser.GameObjects.Container {
       border: '0',
       padding: '0',
       fontSize: '16px',
+      fontFamily: FONT.body,
       pointerEvents: 'none',
       zIndex: '-1',
     });
@@ -204,9 +216,21 @@ export class TextField extends Phaser.GameObjects.Container {
 
   private render() {
     const empty = !this.value;
-    this.label.setText(empty && !this.focused ? this.opts.placeholder ?? '' : this.value).setColor(empty ? COLOR.inkQuiet : COLOR.ink);
-    this.caret.setX(12 + (empty ? 0 : this.label.width) + 1).setVisible(this.focused);
+    const palette = this.wood ? WOOD_COLOR : COLOR;
+    const value = empty && !this.focused ? this.opts.placeholder ?? '' : this.value;
+    this.label.setText(value).setColor(empty ? palette.inkQuiet : palette.ink);
+    const available = this.opts.width - 2 * this.inset;
+    if (this.wood && this.label.width > available) {
+      const chars = Array.from(value);
+      while (chars.length && this.label.width > available) {
+        if (this.focused) chars.shift();
+        else chars.pop();
+        const visible = chars.join('');
+        this.label.setText(this.focused ? visible : `${visible}…`);
+      }
+    }
+    this.caret.setX(this.inset + (empty ? 0 : this.label.width) + 1).setVisible(this.focused);
     this.frame.clear();
-    if (this.focused) this.frame.lineStyle(2, COLOR.highlight, 1).strokeRoundedRect(1, 1, this.opts.width - 2, (this.opts.height ?? 40) - 2, 6);
+    if (this.focused) this.frame.lineStyle(2, palette.highlight, 1).strokeRoundedRect(1, 1, this.opts.width - 2, (this.opts.height ?? 40) - 2, 6);
   }
 }

@@ -27,6 +27,8 @@ export interface CraftSceneData {
 /** Параметры окна «Персонажи»: открыть сразу этого персонажа (после крафта). */
 export interface CharactersSceneData {
   charUid?: string;
+  /** Предпросмотр в UI-ките. Куда ведёт выход из самого UI-кита. */
+  previewBack?: typeof SCENE.login | typeof SCENE.menu;
 }
 
 /** «Новый противник»: боец игрока; противник берётся из серии (arenaRun.opp). */

@@ -2,9 +2,10 @@ import Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
 import { TEX } from './textures';
 import { text } from './text';
-import { COLOR } from './theme';
+import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
+import { WOOD_TEX, woodCard } from './woodTextures';
 
-export type PanelVariant = 'beige' | 'light' | 'brown' | 'insetBeige' | 'insetLight' | 'insetBrown';
+export type PanelVariant = 'beige' | 'light' | 'brown' | 'insetBeige' | 'insetLight' | 'insetBrown' | 'leather';
 
 const KEY: Record<PanelVariant, string> = {
   beige: TEX.panelBeige,
@@ -13,14 +14,23 @@ const KEY: Record<PanelVariant, string> = {
   insetBeige: TEX.insetBeige,
   insetLight: TEX.insetLight,
   insetBrown: TEX.insetBrown,
+  leather: TEX.panelBrown,
 };
 
-/** Цвет середины panel_beigeLight.png. */
-const LIGHT_FILL = 0xece3ce;
+const WOOD_KEY: Record<PanelVariant, string> = {
+  beige: WOOD_TEX.parchment,
+  light: WOOD_TEX.parchment,
+  brown: WOOD_TEX.frame,
+  insetBeige: WOOD_TEX.recess,
+  insetLight: WOOD_TEX.recess,
+  insetBrown: WOOD_TEX.frame,
+  leather: WOOD_TEX.leather,
+};
 
-/** Растягиваемая панель Kenney (9-slice), левый верхний угол в (x, y). */
+/** Растягиваемая панель, левый верхний угол в (x, y). */
 export function panel(scene: Phaser.Scene, x: number, y: number, w: number, h: number, variant: PanelVariant = 'beige') {
-  return scene.add.nineslice(x, y, KEY[variant], undefined, w, h, 12, 12, 12, 12).setOrigin(0, 0);
+  const key = (usesWoodTheme(scene) ? WOOD_KEY : KEY)[variant];
+  return scene.add.nineslice(x, y, key, undefined, w, h, 12, 12, 12, 12).setOrigin(0, 0);
 }
 
 export interface CardOpts {
@@ -46,13 +56,17 @@ export class Card extends Phaser.GameObjects.Container {
   constructor(scene: Phaser.Scene, x: number, y: number, w: number, h: number, opts: CardOpts = {}) {
     super(scene, x, y);
     const variant = opts.variant ?? 'framed';
+    const wood = usesWoodTheme(scene);
     let pad = 18;
-    if (variant === 'framed') {
+    if (variant === 'framed' && wood) {
+      this.add(woodCard(scene, w, h));
+      pad = 26;
+    } else if (variant === 'framed') {
       this.add(panel(scene, 0, 0, w, h, 'brown'));
       // подложка цвета светлой панели: на части видеокарт между двумя треугольниками середины 9-slice остаётся
       // волосяная щель по диагонали, и сквозь неё просвечивала коричневая рамка — тонкая линия в центре карточки.
       // Подложка меньше панели и смещена, чтобы её собственная диагональ не совпала с диагональю панели.
-      this.add(scene.add.rectangle(30, 30, Math.max(1, w - 70), Math.max(1, h - 90), LIGHT_FILL).setOrigin(0));
+      this.add(scene.add.rectangle(30, 30, Math.max(1, w - 70), Math.max(1, h - 90), 0xece3ce).setOrigin(0));
       this.add(panel(scene, 8, 8, w - 16, h - 16, 'light'));
       pad = 26;
     } else {
@@ -71,13 +85,17 @@ export class Card extends Phaser.GameObjects.Container {
         this.add([arrow, sep]);
         tx = pad + 48;
       }
-      const t = text(scene, opts.aside ? tx : w / 2, pad - 4, opts.title, { kind: 'display', size: 24 });
+      const t = text(scene, opts.aside || (wood && opts.onBack) ? tx : w / 2, pad - 4, opts.title.toUpperCase(), {
+        kind: wood ? 'body' : 'display',
+        size: wood ? 21 : 24,
+        weight: wood ? 700 : undefined,
+      });
       if (!opts.aside) t.setOrigin(0.5, 0);
       // со стрелкой назад — заголовок по центру стрелки по вертикали
       if (opts.onBack) t.setOrigin(0, 0.5).setY(pad + 11);
       this.add(t);
       if (opts.aside) {
-        this.asideText = text(scene, w - pad, pad + 2, opts.aside.toUpperCase(), { size: 13, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(1, 0);
+        this.asideText = text(scene, w - pad, pad + 2, opts.aside.toUpperCase(), { size: 13, color: (wood ? WOOD_COLOR : COLOR).inkQuiet, letterSpacing: 1 }).setOrigin(1, 0);
         this.add(this.asideText);
       }
       top += 34;

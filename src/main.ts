@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { loadFonts } from './ui/fonts';
 import { store } from './game/store';
-import { GAME_W, GAME_H } from './ui/theme';
+import { GAME_W, GAME_H, WOOD } from './ui/theme';
 import { BootScene } from './scenes/BootScene';
 import { LoginScene } from './scenes/LoginScene';
 import { MainMenuScene } from './scenes/MainMenuScene';
@@ -25,7 +25,7 @@ const game = new Phaser.Game({
   parent: 'app',
   width: GAME_W,
   height: GAME_H,
-  backgroundColor: '#2b2c30',
+  backgroundColor: WOOD.deep,
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   scene: [BootScene, LoginScene, MainMenuScene, InventoryScene, BlueprintsScene, CraftScene, CharactersScene, OpponentScene, RivalsScene, LeaderboardScene, BattleScene, UiKitScene, ModelsScene, DebugScene], // Debug последней — рисуется поверх
 });

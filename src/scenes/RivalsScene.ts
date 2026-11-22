@@ -9,15 +9,16 @@ import { store } from '../game/store';
 import { net, type Rival, type RivalList } from '../net/client';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Panel';
+import { Pager } from '../ui/Pager';
 import { VoxelView } from '../ui/VoxelView';
 import { skinColorOf, skinPatternOf } from '../data/skins';
 import { text } from '../ui/text';
-import { COLOR, STAT_COLOR } from '../ui/theme';
+import { WOOD_COLOR as COLOR, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { BaseScene } from './BaseScene';
 import { SCENE, type OpponentSceneData } from './keys';
 
-const ROW_H = 96;
-const PER_PAGE = 5;
+const ROW_H = 92;
+const PER_PAGE = 4;
 
 export class RivalsScene extends BaseScene {
   private page = 0;
@@ -69,29 +70,18 @@ export class RivalsScene extends BaseScene {
     const body = this.add.container(0, 0);
     card.content.add(body);
     const w = card.innerW;
+    const pager = new Pager(this, w / 2, card.innerH - 16, (p) => { this.page = p; draw(); });
+    card.content.add(pager);
     const draw = () => {
       body.removeAll(true);
+      const pages = Math.max(1, Math.ceil(list.opponents.length / PER_PAGE));
+      this.page = Phaser.Math.Clamp(this.page, 0, pages - 1);
+      pager.set(this.page, pages);
       if (!list.opponents.length) {
         body.add(text(this, w / 2, 190, 'Других игроков с бойцом пока нет.\nОткрой игру вторым игроком: добавь ?profile=имя в адрес страницы.', { size: 16, align: 'center' }).setOrigin(0.5));
         return;
       }
-      const pages = Math.ceil(list.opponents.length / PER_PAGE);
-      this.page = Phaser.Math.Clamp(this.page, 0, pages - 1);
       list.opponents.slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((r, k) => this.row(body, r, k * ROW_H, w, charUid));
-      if (pages > 1) {
-        const y = card.innerH - 14;
-        body.add(text(this, w / 2, y, `${this.page + 1} / ${pages}`, { size: 13, color: COLOR.inkQuiet }).setOrigin(0.5));
-        const nav = (x: number, label: string, d: number) => {
-          const t = text(this, x, y, label, { size: 20 }).setOrigin(0.5).setInteractive({ useHandCursor: true });
-          t.on('pointerup', () => {
-            this.page += d;
-            draw();
-          });
-          body.add(t);
-        };
-        nav(w / 2 - 50, '◀', -1);
-        nav(w / 2 + 50, '▶', 1);
-      }
     };
     draw();
   }

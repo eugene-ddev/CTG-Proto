@@ -20,13 +20,16 @@ import { createItemIcon } from '../ui/ItemIcon';
 import { Modal } from '../ui/Modal';
 import { Card, dottedLine, panel } from '../ui/Panel';
 import { ResourceBar } from '../ui/ResourceBar';
+import { Slot } from '../ui/Slot';
 import { StatAllocator } from '../ui/StatAllocator';
+import { statCube } from '../ui/StatCube';
 import { TEX } from '../ui/textures';
 import { attachTooltip } from '../ui/Tooltip';
 import { text } from '../ui/text';
-import { COLOR, GAME_W, STAT_COLOR } from '../ui/theme';
+import { WOOD_COLOR as COLOR, GAME_W, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { GHOST_ACCENT, GHOST_BLOCK, VoxelView, type BlockLook } from '../ui/VoxelView';
 import { modelView, type ModelView } from '../ui/modelView';
+import { workbench } from '../ui/Workbench';
 
 const VARIANT_KEY = (id: string) => `craft.variant.${id}`;
 const AUTO_STEP_MS = 45;
@@ -67,7 +70,8 @@ export class CraftScene extends BaseScene {
   private viewCard?: Card;
   private placeHint?: Phaser.GameObjects.Text;
   /** Палитра над моделью: «авто» (s = null) и 6 цветов. */
-  private swatches: Array<{ s: Stat | null; frame: Phaser.GameObjects.Rectangle }> = [];
+  private swatches: Array<{ stat: Stat; slot: Slot }> = [];
+  private autoBrush?: Button;
 
   // ── изменение готового персонажа (editCharUid) ──
   private editCharUid?: string;
@@ -112,6 +116,7 @@ export class CraftScene extends BaseScene {
     this.variantText = undefined;
     this.counts = undefined;
     this.swatches = [];
+    this.autoBrush = undefined;
     this.skinTiles = [];
     this.previewSkin = false;
     this.skinPage = 0;
@@ -164,6 +169,7 @@ export class CraftScene extends BaseScene {
     this.bindCubes(card);
     const skins = this.editChar ? skinsFor(bp.id) : [];
     const galleryH = skins.length ? 136 : 0;
+    card.content.add(workbench(this, 0, 47, card.innerW, card.innerH - galleryH - 89));
     this.view = modelView(this, card.innerW / 2, (card.innerH - 40 - galleryH) / 2 + 20, {
       blocks: bp.blocks,
       width: card.innerW - 30,
@@ -212,11 +218,11 @@ export class CraftScene extends BaseScene {
 
     const y = card.innerH - 18;
     const arrowY = Math.max(150, (card.innerH - galleryH - 40) / 2) + 20;
-    const left = this.add.image(40, arrowY, TEX.arrowLeft).setScale(1.8).setInteractive({ useHandCursor: true });
-    const right = this.add.image(card.innerW - 40, arrowY, TEX.arrowRight).setScale(1.8).setInteractive({ useHandCursor: true });
-    left.on('pointerup', () => !isDragRelease(this) && this.view?.rotateBy(-1));
-    right.on('pointerup', () => !isDragRelease(this) && this.view?.rotateBy(1));
-    card.content.add([left, right]);
+    for (const step of [-1, 1]) {
+      card.content.add(new Button(this, step < 0 ? 40 : card.innerW - 40, arrowY, step < 0 ? '‹' : '›', {
+        variant: 'wood', width: 44, height: 46, size: 24, onClick: () => this.view?.rotateBy(step),
+      }));
+    }
     if (!this.editChar) {
       this.placeHint = text(this, 0, y - 8, 'Клик по силуэту — поставить куб', { size: 13, color: COLOR.inkQuiet }).setOrigin(0, 0.5);
       card.content.add(this.placeHint);
@@ -361,7 +367,9 @@ export class CraftScene extends BaseScene {
     this.qtyText = text(this, 64, y + 32, '1', { kind: 'mono', size: 20, weight: 700 }).setOrigin(0.5);
     this.qtyPlus = new Button(this, 108, y + 34, '+', { variant: 'beige', width: 40, height: 48, size: 26, onClick: () => this.setQty(this.qty + 1) });
     c.add([this.qtyMinus, this.qtyText, this.qtyPlus]);
-    this.autoBtn = new Button(this, 136 + (w - 136) / 2, y + 34, 'Автосборка', { width: w - 136, height: 48, size: 20, onClick: () => this.autoAssemble() });
+    this.autoBtn = new Button(this, 136 + (w - 136) / 2, y + 34, 'Автосборка', {
+      variant: 'success', width: w - 136, height: 48, size: 20, onClick: () => this.autoAssemble(),
+    });
     this.autoHint = text(this, w / 2, y + 64, '', { size: 12, color: COLOR.inkQuiet, align: 'center', wrap: w }).setOrigin(0.5, 0);
     this.resetBtn = new Button(this, w / 2, y + 110, 'Сбросить', { variant: 'beige', width: w, height: 40, size: 18, onClick: () => this.resetPlacement() });
     c.add([this.autoBtn, this.autoHint, this.resetBtn]);
@@ -477,38 +485,38 @@ export class CraftScene extends BaseScene {
   /** Над моделью: палитра — «авто» (цвет из ползунков) или цвет вручную. */
   private buildBrushBar() {
     const c = this.viewCard!.content;
-    c.add(text(this, 0, 16, 'ЦВЕТ КУБА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(0, 0.5));
-    const autoFrame = this.add.rectangle(130, 16, 84, 34, 0xffffff, 0).setStrokeStyle(3, 0x4a2a12, 0);
-    const autoBg = this.add.rectangle(130, 16, 76, 26, 0xd8c6a0).setStrokeStyle(1, 0x000000, 0.3).setInteractive({ useHandCursor: true });
+    const y = 18;
+    c.add(text(this, 4, y, 'ЦВЕТ КУБА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(0, 0.5));
     const edit = !!this.editChar;
-    const autoLabel = text(this, 130, 16, edit ? 'УБРАТЬ' : 'АВТО', { kind: 'display', size: edit ? 13 : 16 }).setOrigin(0.5);
-    autoBg.on('pointerup', () => !isDragRelease(this) && this.allocator?.setBrush(null));
-    attachTooltip(autoBg, () =>
+    this.autoBrush = new Button(this, 137, y, edit ? 'Убрать' : 'Авто', {
+      width: 86, height: 37, size: 15, onClick: () => this.allocator?.setBrush(null),
+    });
+    attachTooltip(this.autoBrush.hit, () =>
       edit
         ? { title: 'Убрать / вернуть', note: 'Клик по кубу — убрать его, по пустому месту — вернуть исходный куб.' }
         : { title: 'Авто', note: 'Цвет берётся из ползунков: каждый куб — стата, у которой ещё остались кубы.' },
     );
-    c.add([autoFrame, autoBg, autoLabel]);
-    this.swatches.push({ s: null, frame: autoFrame });
+    c.add(this.autoBrush);
     STATS.forEach((st, k) => {
-      const x = 200 + k * 48;
-      const frame = this.add.rectangle(x, 16, 46, 32, 0xffffff, 0).setStrokeStyle(3, 0x4a2a12, 0);
-      const sw = this.add.rectangle(x, 16, 40, 26, STAT_COLOR[st]).setStrokeStyle(1, 0x000000, 0.4).setInteractive({ useHandCursor: true });
-      const label = text(this, x, 16, STAT_SHORT[st], { kind: 'mono', size: 11, weight: 700, color: '#ffffff' }).setOrigin(0.5).setStroke('#2b1a0a', 2);
-      sw.on('pointerup', () => !isDragRelease(this) && this.allocator?.setBrush(this.allocator.currentBrush === st ? null : st));
-      attachTooltip(sw, () => ({
-        title: STAT_LABEL[st],
-        note: edit ? 'Клик по кубу — перекрасить в этот цвет, по пустому месту — поставить этим цветом.' : 'Кубы ставятся этим цветом, ползунки подстраиваются сами. Клик по поставленному кубу — перекрасить.',
-      }));
-      c.add([frame, sw, label]);
-      this.swatches.push({ s: st, frame });
+      const slot = new Slot(this, 207 + k * 48, y, {
+        size: 38,
+        caption: STAT_SHORT[st],
+        onClick: () => this.allocator?.setBrush(this.allocator.currentBrush === st ? null : st),
+        tooltip: () => ({
+          title: STAT_LABEL[st],
+          note: edit ? 'Клик по кубу — перекрасить в этот цвет, по пустому месту — поставить этим цветом.' : 'Кубы ставятся этим цветом, ползунки подстраиваются сами. Клик по поставленному кубу — перекрасить.',
+        }),
+      }).setContent(statCube(this, 0, -4, 17, st));
+      c.add(slot);
+      this.swatches.push({ stat: st, slot });
     });
     this.onBrushChanged();
   }
 
   private onBrushChanged() {
     const brush = this.allocator?.currentBrush ?? null;
-    for (const w of this.swatches) w.frame.setStrokeStyle(3, 0x4a2a12, w.s === brush ? 1 : 0);
+    this.autoBrush?.setVariant(brush === null ? 'brown' : 'beige');
+    for (const { stat, slot } of this.swatches) slot.setSelected(stat === brush);
     this.placeHint?.setText(
       this.editChar
         ? brush

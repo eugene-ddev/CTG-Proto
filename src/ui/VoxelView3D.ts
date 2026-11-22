@@ -4,8 +4,8 @@
 // (render3d/preview.ts) в текстуру Phaser. Подписи и кольцо починки поверх — графикой Phaser.
 import Phaser from 'phaser';
 import {
-  BufferGeometry, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight, LineBasicMaterial, LineSegments, Matrix4, Mesh,
-  MeshBasicMaterial, MeshStandardMaterial, OrthographicCamera, PlaneGeometry, Raycaster, Scene, ShadowMaterial, Vector2, Vector3,
+  BufferGeometry, CylinderGeometry, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  MeshBasicMaterial, MeshStandardMaterial, OrthographicCamera, PlaneGeometry, Raycaster, Scene, ShadowMaterial, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
@@ -15,11 +15,13 @@ import { IDLE_KEYS, artifactPose, placeItem, samplePose } from '../render/anim';
 import { PITCH_DEG, eulerMatrix, mmul, mul, quatMatrix, shade, type Mat3 } from '../render/iso';
 import { BLOCK_EDGES, blockEdges, blockGeometry, blockMapsLoaded, blockMaterial, unityColor } from '../render3d/blocks';
 import { renderPreview } from '../render3d/preview';
+import { applyWarmTavernLighting, woodSurfaceTexture } from '../render3d/warmLighting';
+import { WOOD_TEX } from './woodTextures';
 import { setDragging } from './dragGuard';
 import { text } from './text';
-import { COLOR } from './theme';
+import { COLOR, usesWoodTheme } from './theme';
 import {
-  DRAG_DEG_PER_PX, DRAG_THRESHOLD, GHOST_ACCENT, GHOST_BLOCK, NEUTRAL_BLOCK, fitModel, hexToNum, lighten, type BlockLook, type VoxelViewOpts,
+  DRAG_DEG_PER_PX, DRAG_THRESHOLD, GHOST_ACCENT, GHOST_BLOCK, NEUTRAL_BLOCK, fitModel, hexToNum, lighten, pedestalShape, type BlockLook, type VoxelViewOpts,
 } from './VoxelView';
 
 /** Запас вокруг рамки, px: тень, треугольник «перёд» и кольцо починки не обрезаются. */
@@ -99,8 +101,9 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     const fit = fitModel(opts);
     this.px = fit.px;
     this.pivot = fit.pivot;
-    this.rw = Math.ceil(opts.width + MARGIN * 2);
-    this.rh = Math.ceil(opts.height + MARGIN * 2);
+    const margin = MARGIN + (opts.pedestal ? 36 : 0);
+    this.rw = Math.ceil(opts.width + margin * 2);
+    this.rh = Math.ceil(opts.height + margin * 2);
 
     // камера: та же проекция, что у изометрии; центр вращения модели — в точке, сдвинутой на offsetY от центра рамки
     const k = this.px;
@@ -117,11 +120,12 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     this.yawGroup.add(this.model);
     mirror.add(this.yawGroup);
     this.three.add(mirror);
-    this.three.environmentIntensity = ENV_INTENSITY;
+    const warm = usesWoodTheme(scene);
+    this.three.environmentIntensity = warm ? ENV_INTENSITY * 0.75 : ENV_INTENSITY;
 
     // свет: небо + солнце с тенью на прозрачный пол
-    this.three.add(new HemisphereLight(0xf2f0ff, 0x5a4c3c, 1.6));
-    this.sun = new DirectionalLight(0xfff4e2, 2.2);
+    if (!warm) this.three.add(new HemisphereLight(0xf2f0ff, 0x5a4c3c, 1.6));
+    this.sun = warm ? applyWarmTavernLighting(this.three) : new DirectionalLight(0xfff4e2, 2.2);
     const span = Math.max(...opts.blocks.map((b) => Math.max(Math.abs(b.pos[0] - this.pivot[0]), Math.abs(b.pos[2] - this.pivot[2])))) + 6;
     this.sun.position.copy(LIGHT_DIR).multiplyScalar(40);
     this.sun.castShadow = true;
@@ -130,13 +134,18 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     this.sun.shadow.normalBias = 0.02;
     Object.assign(this.sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span, near: 1, far: 100 });
     this.three.add(this.sun, this.sun.target);
-    const floorY = Math.min(...opts.blocks.map((b) => b.pos[1])) - 0.5 - this.pivot[1];
-    const floor = new Mesh(new PlaneGeometry(200, 200), new ShadowMaterial({ opacity: SHADOW_OPACITY, depthWrite: false }));
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = floorY;
-    floor.receiveShadow = true;
-    this.three.add(floor);
-    this.disposables.push(floor.geometry, floor.material, this.thinSolid, this.thinFaint);
+    if (opts.pedestal) {
+      this.addPedestal(scene);
+    } else {
+      const floorY = Math.min(...opts.blocks.map((b) => b.pos[1])) - 0.5 - this.pivot[1];
+      const floor = new Mesh(new PlaneGeometry(200, 200), new ShadowMaterial({ opacity: SHADOW_OPACITY, depthWrite: false }));
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = floorY;
+      floor.receiveShadow = true;
+      this.three.add(floor);
+      this.disposables.push(floor.geometry, floor.material);
+    }
+    this.disposables.push(this.thinSolid, this.thinFaint);
 
     opts.blocks.forEach((b, i) => {
       const mesh = new Mesh(blockGeometry(b.shape), blockMaterial(b.shape, NEUTRAL_BLOCK, b.opacity ?? 1, opts.pattern));
@@ -172,7 +181,14 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     this.applyYaw();
 
     if (opts.interactive) this.bindInput();
-    const onUpdate = () => this.tick();
+    const onUpdate = (_time: number, delta: number) => {
+      const speed = this.opts.spinSpeed;
+      if (this.active && speed && !this.drag && !this.rotating?.isPlaying()) {
+        this.yaw = (this.yaw + speed * delta / 1000) % 360;
+        this.applyYaw();
+      }
+      this.tick();
+    };
     scene.events.on(Phaser.Scenes.Events.UPDATE, onUpdate);
     this.once(Phaser.GameObjects.Events.DESTROY, () => {
       scene.events.off(Phaser.Scenes.Events.UPDATE, onUpdate);
@@ -183,6 +199,22 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     });
     this.tick();
     scene.add.existing(this);
+  }
+
+  private addPedestal(scene: Phaser.Scene) {
+    const { floor, radius, height } = pedestalShape(this.opts.blocks, this.pivot);
+    const y = floor - this.pivot[1];
+    const surface = woodSurfaceTexture(scene.textures.get(WOOD_TEX.table).getSourceImage() as HTMLImageElement);
+    const side = new MeshStandardMaterial({ map: surface, color: 0xaf7750, roughness: 0.86 });
+    const top = new MeshStandardMaterial({ map: surface, color: 0xe4b886, roughness: 0.86 });
+    const disk = new Mesh(new CylinderGeometry(radius * 0.98, radius, height, 64), [side, top, side]);
+    disk.position.y = y - height / 2;
+    disk.receiveShadow = true;
+    const rim = new Mesh(new TorusGeometry(radius * 0.975, 0.028, 7, 64), new MeshStandardMaterial({ color: 0xc89b54, roughness: 0.52 }));
+    rim.position.y = y;
+    rim.rotation.x = -Math.PI / 2;
+    this.yawGroup.add(disk, rim);
+    this.disposables.push(surface, disk.geometry, side, top, rim.geometry, rim.material);
   }
 
   private lineMat(o: { width?: number; depthTest?: boolean }): LineMaterial {

@@ -1,3 +1,5 @@
+import type Phaser from 'phaser';
+
 export const GAME_W = 1280;
 export const GAME_H = 720;
 
@@ -41,3 +43,46 @@ export const DEPTH = {
   modal: 500,
   tooltip: 1000,
 } as const;
+export const WOOD = {
+  table: '#241a14',
+  deep: '#19120e',
+  frame: '#3a281e',
+  bevel: '#1f140e',
+  brass: '#c89b54',
+  brassLight: '#e6c37a',
+  parchment: '#efe2c6',
+  parchmentShade: '#dccaa5',
+} as const;
+
+export const WOOD_COLOR = {
+  ...COLOR,
+  title: '#ffcf4d',
+  ink: '#332216',
+  inkQuiet: '#6e543e',
+  light: '#fff3d6',
+  lightQuiet: '#dbc4a2',
+  win: '#2b7537',
+  lose: '#a62c22',
+  slotDark: 0x3a281e,
+  slotDarkBorder: 0x9d7443,
+  highlight: 0xffcf4d,
+} as const;
+
+export const WOOD_STAT_COLOR = {
+  Armor: 0x3a3d42,
+  Strength: 0xe03a3a,
+  Dexterity: 0xf2c924,
+  Intelligence: 0x2e7be8,
+  Stamina: 0x34c759,
+  Luck: 0xf27e24,
+} as const;
+
+const WOOD_THEME_KEY = 'woodTheme';
+
+export function setWoodTheme(scene: Phaser.Scene, enabled: boolean) {
+  scene.data.set(WOOD_THEME_KEY, enabled);
+}
+
+export function usesWoodTheme(scene: Phaser.Scene) {
+  return scene.data?.get(WOOD_THEME_KEY) === true;
+}

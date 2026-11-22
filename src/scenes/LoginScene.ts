@@ -33,6 +33,9 @@ export class LoginScene extends BaseScene {
     this.setupScreen({ title: 'Cuber The Game', kicker: `ВЕРСИЯ ${__APP_VERSION__}`, back: null });
     this.status = text(this, GAME_W / 2, 560, '', { size: 15, color: COLOR.light, wrap: 760, align: 'center' }).setOrigin(0.5, 0);
     text(this, GAME_W / 2, 690, `сервер ${SERVER_ADDRESS}${net.profile ? ` · профиль ${net.profile}` : ''}`, { kind: 'mono', size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
+    new Button(this, 85, 686, 'UI-кит', {
+      variant: 'beige', width: 132, height: 42, size: 18, onClick: () => this.go(SCENE.uiKit, { back: SCENE.login }),
+    });
     if (net.hasSavedLogin) void this.enter();
     else this.showForm();
   }

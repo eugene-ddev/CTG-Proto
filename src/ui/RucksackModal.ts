@@ -8,7 +8,7 @@ import { STATS, type CharacterBlueprint, type Item } from '../data/types';
 import { bagSlots, characterStats, itemOf, requirementGap } from '../core/character';
 import { rucksackUpgradeInfo } from '../core/upgrade';
 import { enableSlotDrag } from './bagDrag';
-import { store } from '../game/store';
+import { store as playerStore } from '../game/store';
 import { Button } from './Button';
 import { crossButton } from './CrossButton';
 import { createItemIcon } from './ItemIcon';
@@ -24,7 +24,8 @@ const CELL = 64;
 
 type Pick = { kind: 'bag'; cell: number } | { kind: 'slot'; slot: number } | null;
 
-export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title?: string; note?: string } = {}) {
+export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title?: string; note?: string; playerStore?: typeof playerStore } = {}) {
+  const store = opts.playerStore ?? playerStore;
   const opened = store.state.characters.find((x) => x.uid === charUid);
   // рюкзаки на 12 и 18 ячеек — в два ряда: окно выше
   const perRow = Math.floor((760 - 60 + 10) / (CELL + 10));
@@ -46,7 +47,7 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
     let y = opts.note ? 26 : 0;
 
     body.add(text(scene, 0, y, 'ЗЕЛЬЯ ПЕРСОНАЖА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    body.add(potionBelt(scene, c, 0, y + 20, render));
+    body.add(potionBelt(scene, c, 0, y + 20, render, { playerStore: store }));
     const bagUp = rucksackUpgradeInfo(store.state, charUid)!;
     const nextCapacity = COMBAT.characterUpgrades.rucksackLevels[bagUp.level]?.capacity;
     const up = new Button(scene, w - 145, y + 48, bagUp.reason === 'max' ? 'Рюкзак · максимум' : `Рюкзак ${cells.length} → ${nextCapacity} · 1 набор`, {

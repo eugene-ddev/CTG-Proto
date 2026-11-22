@@ -1,8 +1,13 @@
 import Phaser from 'phaser';
-import { COLOR, GAME_W, GAME_H } from './theme';
+import { COLOR, GAME_W, GAME_H, usesWoodTheme } from './theme';
+import { WOOD_TEX } from './woodTextures';
 
 /** Тёмный пол-сетка арены в перспективе, как фон экранов Unity-клиента. */
-export function drawArenaBackground(scene: Phaser.Scene) {
+export function drawArenaBackground(scene: Phaser.Scene, wood = usesWoodTheme(scene)) {
+  if (wood) {
+    scene.add.image(0, 0, WOOD_TEX.table).setOrigin(0).setDisplaySize(GAME_W, GAME_H).setDepth(-100);
+    return;
+  }
   const g = scene.add.graphics().setDepth(-100);
   g.fillStyle(COLOR.bg, 1).fillRect(0, 0, GAME_W, GAME_H);
 

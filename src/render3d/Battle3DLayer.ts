@@ -2,6 +2,7 @@
 // Так 3D лежит под интерфейсом (полоски, слоты, числа урона) без наложения DOM-элементов.
 import Phaser from 'phaser';
 import { Arena3D } from './Arena3D';
+import { WOOD_TEX } from '../ui/woodTextures';
 
 let counter = 0;
 
@@ -13,7 +14,8 @@ export class Battle3DLayer {
   private readonly glCanvas = document.createElement('canvas');
 
   constructor(private readonly scene: Phaser.Scene, width: number, height: number) {
-    this.arena = new Arena3D(this.glCanvas, width, height);
+    const wood = scene.textures.get(WOOD_TEX.table).getSourceImage() as HTMLImageElement;
+    this.arena = new Arena3D(this.glCanvas, width, height, wood);
     this.texture = scene.textures.createCanvas(this.key, width, height)!;
     this.image = scene.add.image(0, 0, this.key).setOrigin(0);
     scene.events.on(Phaser.Scenes.Events.UPDATE, this.update, this);

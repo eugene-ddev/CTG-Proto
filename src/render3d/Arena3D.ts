@@ -1,15 +1,15 @@
-// Сцена 3D-боя на three.js: два бойца лицом друг к другу, пол с сеткой, свет с тенями, камера с тряской.
+// Сцена 3D-боя на three.js: бойцы, деревянный пол, свет с тенями и камера.
 // Рисует в свой canvas; Phaser показывает его как текстуру под интерфейсом (Battle3DLayer).
 import {
-  CanvasTexture, Color, DirectionalLight, Fog, HemisphereLight, Mesh, MeshBasicMaterial, MeshLambertMaterial, PCFShadowMap, PerspectiveCamera,
-  PlaneGeometry, PMREMGenerator, RepeatWrapping, RingGeometry, SRGBColorSpace, Scene, Vector3, WebGLRenderer,
+  Color, type DirectionalLight, Fog, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera,
+  PlaneGeometry, PMREMGenerator, RingGeometry, Scene, ShadowMaterial, Vector3, WebGLRenderer,
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Fighter3D, type Fighter3DOpts } from './Fighter3D';
 import { Fx } from './fx';
+import { applyWarmTavernLighting, woodSurfaceTexture } from './warmLighting';
 
-const BG = 0x25262a;
-const FLOOR = 0x2f3035;
+const BG = 0x19120e;
 /** Расстояние между передними гранями бойцов, в кубах. */
 const GAP = 6.5;
 const FOV = 26;
@@ -23,23 +23,6 @@ export interface HitInfo {
   impact: 'cut' | 'pierce' | 'crush' | 'punch';
   /** Цвет стихии оружия (камень): искры и шлейф этого цвета. */
   tint?: number;
-}
-
-function gridTexture(): CanvasTexture {
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, size, size);
-  g.strokeStyle = 'rgba(0,0,0,0.22)';
-  g.lineWidth = 3;
-  g.strokeRect(0, 0, size, size);
-  const tex = new CanvasTexture(c);
-  tex.wrapS = tex.wrapT = RepeatWrapping;
-  tex.colorSpace = SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
 }
 
 export class Arena3D {
@@ -65,7 +48,7 @@ export class Arena3D {
   private readonly sun: DirectionalLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
-  constructor(readonly canvas: HTMLCanvasElement, private readonly width: number, private readonly height: number) {
+  constructor(readonly canvas: HTMLCanvasElement, private readonly width: number, private readonly height: number, wood: HTMLImageElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(width, height, false);
@@ -88,8 +71,7 @@ export class Arena3D {
     this.scene.environmentIntensity = ENV_INTENSITY;
     this.disposables.push(env);
 
-    this.scene.add(new HemisphereLight(0xcfd8ff, 0x3b332c, 1.5));
-    this.sun = new DirectionalLight(0xfff2de, 2.6);
+    this.sun = applyWarmTavernLighting(this.scene);
     this.sun.position.set(-14, 26, 18);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -103,22 +85,21 @@ export class Arena3D {
     cam.near = 1;
     cam.far = 90;
     this.scene.add(this.sun, this.sun.target);
-    const rim = new DirectionalLight(0x8fb4ff, 0.9);
-    rim.position.set(10, 12, -22);
-    this.scene.add(rim);
-
-    const grid = gridTexture();
-    grid.repeat.set(200, 200);
-    const floor = new Mesh(new PlaneGeometry(400, 400), new MeshLambertMaterial({ color: FLOOR, map: grid }));
+    const surface = woodSurfaceTexture(wood);
+    const floor = new Mesh(new PlaneGeometry(92, 52), new MeshBasicMaterial({ color: 0xa89b90, map: surface }));
     floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-    const ringMat = new MeshBasicMaterial({ color: 0xf2b312, transparent: true, opacity: 0.16, depthWrite: false });
+    floor.position.set(0, -0.02, -4);
+    const shadow = new Mesh(floor.geometry, new ShadowMaterial({ opacity: 0.42, depthWrite: false }));
+    shadow.position.set(0, 0.001, 0);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.receiveShadow = true;
+    this.scene.add(floor, shadow);
+    const ringMat = new MeshBasicMaterial({ color: 0xe2ad50, transparent: true, opacity: 0.30, depthWrite: false });
     const ring = new Mesh(new RingGeometry(GAP / 2 - 0.12, GAP / 2, 64), ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.02;
     this.scene.add(ring);
-    this.disposables.push(grid, floor.geometry, floor.material, ring.geometry, ringMat);
+    this.disposables.push(surface, floor.geometry, floor.material, shadow.material, ring.geometry, ringMat);
 
     this.fx = new Fx(this.scene);
   }
@@ -140,7 +121,7 @@ export class Arena3D {
     }
     const halfTan = Math.tan((FOV * Math.PI) / 360) * (this.width / this.height);
     const dist = Math.max(30, (extent + 2.5) / halfTan);
-    const pitch = (38 * Math.PI) / 180;
+    const pitch = (30 * Math.PI) / 180;
     this.camHome.set(0, this.camLook.y + Math.sin(pitch) * dist, Math.cos(pitch) * dist);
     this.camera.position.copy(this.camHome);
     this.camera.lookAt(this.camLook);

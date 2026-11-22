@@ -15,17 +15,21 @@ import { bagSlots, itemOf } from '../core/character';
 import { crossButton } from '../ui/CrossButton';
 import { itemDescription, itemRows } from '../data/labels';
 import { enableSlotDrag } from '../ui/bagDrag';
-import { openRucksack } from '../ui/RucksackModal';
 import { store } from '../game/store';
 import { Button } from '../ui/Button';
+import { battleResultBanner } from '../ui/BattleResultBanner';
+import { battleLootBags } from '../ui/BattleLootBags';
 import { createItemIcon } from '../ui/ItemIcon';
+import { Medallion } from '../ui/Medallion';
 import { Modal } from '../ui/Modal';
+import { panel } from '../ui/Panel';
 import { ResourceBar } from '../ui/ResourceBar';
+import { ScrollArea } from '../ui/ScrollArea';
 import { Slot } from '../ui/Slot';
 import { Tooltip, attachTooltip, type TooltipContent } from '../ui/Tooltip';
 import { withUpgrade } from '../ui/upgradeTip';
 import { text } from '../ui/text';
-import { COLOR, DEPTH, GAME_H, GAME_W, STAT_COLOR } from '../ui/theme';
+import { WOOD_COLOR as COLOR, DEPTH, GAME_H, GAME_W, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { VoxelView, type BlockLook } from '../ui/VoxelView';
 import { Battle3DLayer, webglAvailable } from '../render3d/Battle3DLayer';
 import type { AttackCtx, Fighter3D } from '../render3d/Fighter3D';
@@ -48,7 +52,6 @@ const SLOT_Y = 666;
 const SLOT_STEP = 60;
 const SLOT_GAP = 40;
 const BAR_W = 250;
-const LOG = { x: 16, y: 600, w: 300, h: 108 };
 /** Пауза после пропущенного хода, мс — чтобы было видно, что боец стоит. */
 const SKIP_MS = [2000, 1000];
 /** Сколько держится надпись «СТАТА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
@@ -144,7 +147,6 @@ export class BattleScene extends BaseScene {
   private data_!: BattleSceneData;
   private b!: BattleState;
   private sides!: Record<Side, SideView>;
-  private logText!: Phaser.GameObjects.Text;
   private turnText!: Phaser.GameObjects.Text;
   private lines: string[] = [];
   private timer?: Phaser.Time.TimerEvent;
@@ -243,10 +245,14 @@ export class BattleScene extends BaseScene {
     // разделитель между слотами бойцов
     this.add.rectangle(GAME_W / 2, SLOT_Y, 2, 64, 0xe6e2d8, 0.35);
 
-    // лог: компактный, слева снизу
-    this.add.rectangle(LOG.x, LOG.y, LOG.w, LOG.h, 0x000000, 0.38).setOrigin(0).setStrokeStyle(1, 0xe6e2d8, 0.15);
-    this.logText = text(this, LOG.x + 10, LOG.y + 7, '', { size: 11, color: COLOR.light, wrap: LOG.w - 20 });
-    this.logText.setLineSpacing(1);
+    new Button(this, 114, GAME_H - 72, 'Лог боя', {
+      variant: 'wood', width: 188, height: 46, size: 17, onClick: () => this.showLog(),
+    });
+    const artifact = this.firstArtifact();
+    if (artifact >= 0) {
+      const name = this.b.player.slots[artifact].item?.name ?? 'Артефакт';
+      new Medallion(this, GAME_W - 90, 528, name, 'shield', () => this.tryArtifact(artifact));
+    }
 
     // скорость боя — кнопкой справа внизу (над меткой DEBUG); то же переключается в меню паузы
     this.speedBtn = new Button(this, GAME_W - 16 - 78, GAME_H - 72, '', { variant: 'beige', width: 156, height: 44, size: 18, onClick: () => this.toggleSpeed() });
@@ -279,7 +285,7 @@ export class BattleScene extends BaseScene {
   private buildSide(f: Fighter): SideView {
     const right = f.side === 'enemy';
     // шапка бойца: имя и полоски у верхнего края; справа отступ под бургер
-    const edge = right ? GAME_W - 96 : 28;
+    const edge = right ? GAME_W - (canUseFullscreen() ? 140 : 88) : 28;
     const ox = right ? 1 : 0;
     const barX = right ? edge - BAR_W : edge;
     const name = text(this, edge, 16, f.name, { kind: 'display', size: 24, color: COLOR.light }).setOrigin(ox, 0);
@@ -591,7 +597,7 @@ export class BattleScene extends BaseScene {
         case 'skip': {
           this.skipped = true;
           const sv = this.sides[e.side];
-          this.float(sv.baseX, 330, 'ПРОПУСК ХОДА', COLOR.lightQuiet, 22);
+          this.float(sv.baseX, 330, 'ПРОПУСК ХОДА', COLOR.light, 22, true);
           const why = { blocked: 'под щитом — не атакует', stamina: 'не хватает выносливости', cooldown: 'всё в откате', nothing: 'нечем бить', stunned: 'оглушён' }[e.reason];
           this.push(`${this.who(e.side)} пропускает ход: ${why}.`, true);
           break;
@@ -689,7 +695,7 @@ export class BattleScene extends BaseScene {
   private damageNumber(x: number, y: number, dmg: number, color: string, spread: boolean, side: Side, hit?: { pattern: WeaponPattern; crit: boolean; armored: boolean; pierced: boolean }) {
     const v = Math.round(dmg * 10) / 10;
     const heavy = Phaser.Math.Clamp(dmg / 400, 0, 1); // 0 — лёгкое, 1 — тяжёлое (400+ урона; прочность куба — 100)
-    const size = spread ? 18 : Math.round((24 + 26 * heavy) * (hit?.crit ? 1.3 : 1));
+    const size = spread ? 22 : Math.round((24 + 26 * heavy) * (hit?.crit ? 1.3 : 1) * 1.35);
     const label = text(this, 0, 0, `−${v}`, { kind: 'display', size, color })
       .setOrigin(0.5)
       .setStroke('#140a02', spread ? 4 : 6)
@@ -857,15 +863,36 @@ export class BattleScene extends BaseScene {
     });
   }
 
-  private float(x: number, y: number, s: string, color: string, size = 20) {
+  private float(x: number, y: number, s: string, color: string, size = 20, backdrop = false) {
     const t = text(this, x, y, s, { kind: 'display', size, color }).setOrigin(0.5).setStroke('#000000', 4).setDepth(DEPTH.ui);
-    this.tweens.add({ targets: t, y: y - 46, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => t.destroy() });
+    const label = backdrop
+      ? this.add.container(x, y, [panel(this, -t.width / 2 - 16, -t.height / 2 - 6, t.width + 32, t.height + 12, 'brown'), t.setPosition(0, 0)]).setDepth(DEPTH.ui)
+      : t;
+    this.tweens.add({ targets: label, y: y - 46, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => label.destroy() });
   }
 
   private push(line: string, quiet = false) {
     this.lines.push(quiet ? `· ${line}` : line);
-    if (this.lines.length > 6) this.lines.splice(0, this.lines.length - 6);
-    this.logText?.setText(this.lines.join('\n'));
+  }
+
+  private showLog() {
+    if (this.children.list.some((o) => o instanceof Modal)) return;
+    this.paused = true;
+    const m = new Modal(this, {
+      title: 'Лог боя', width: 720, height: 520,
+      onClose: () => {
+        this.resume();
+        if (this.ended) this.time.delayedCall(0, () => this.showResult());
+      },
+    });
+    const { content, innerW, innerH } = m.card;
+    const log = new ScrollArea(this, 0, 0, innerW - 15, innerH - 58);
+    content.add(log);
+    log.layout(log.addLines(0, 0, this.lines.join('\n'), { size: 15, wrap: log.w, lineGap: 3 }));
+    log.scrollTo(Infinity);
+    content.add(new Button(this, innerW / 2, innerH - 20, 'Закрыть', {
+      variant: 'beige', width: 184, height: 44, size: 17, onClick: () => m.close(),
+    }));
   }
 
   private refresh() {
@@ -979,7 +1006,7 @@ export class BattleScene extends BaseScene {
     add(sp);
     add(
       new Button(this, w / 2, 172, 'Сдаться', {
-        variant: 'beige',
+        variant: 'danger',
         width: w,
         height: 46,
         size: 20,
@@ -1090,7 +1117,12 @@ export class BattleScene extends BaseScene {
     const out = this.outcome ?? null;
     const looting = win && !!out;
     // итог закрывается только кнопками
-    const m = new Modal(this, { title: win ? 'Победа' : 'Поражение', width: looting ? 780 : 640, height: looting ? (out?.reward ? 690 : 600) : 420, closable: false });
+    const m = new Modal(this, {
+      title: looting ? undefined : 'Итог боя',
+      width: looting ? 780 : 640,
+      height: looting ? (out?.reward ? 640 : 560) : 420,
+      closable: false,
+    });
     const body = this.add.container(0, 0);
     m.card.content.add(body);
     const render = () => {
@@ -1109,21 +1141,19 @@ export class BattleScene extends BaseScene {
     const reason = this.surrendered ? 'сдача' : this.b.over!.reason === 'turns' ? `лимит ${this.b.turn} ходов — по живым кубам` : 'все кубы разбиты';
     const out = this.outcome ?? null;
     const w = m.card.innerW;
+    const by = m.card.innerH - 34;
     const add = (o: Phaser.GameObjects.GameObject) => body.add(o);
     const p = this.b.player;
-    add(text(this, w / 2, 0, win ? 'ПОБЕДА' : 'ПОРАЖЕНИЕ', { kind: 'display', size: 44, color: win ? COLOR.win : COLOR.lose }).setOrigin(0.5, 0));
     const pend = this.rival ? store.state.pvpPending : null;
     const ratingNote = this.rival && pend ? ` · рейтинг ${pend.delta > 0 ? '+' : ''}${pend.delta} → ${Math.max(0, this.rival.myRating + pend.delta)}` : '';
-    add(text(this, w / 2, 56, `${reason} · ходов: ${this.b.turn} · кубы бойца: ${p.aliveBlocks}/${p.blocks.length}${ratingNote}`, { size: 14, align: 'center' }).setOrigin(0.5, 0));
-    let y = 92;
+    battleResultBanner(this, body, w, 90, win, `${reason} · ходов: ${this.b.turn} · кубы бойца: ${p.aliveBlocks}/${p.blocks.length}${ratingNote}`);
+    let y = 102;
     if (win && out) {
       if (out.reward) y = this.rewardSection(body, w, y, out.reward);
-      y = this.lootSection(body, w, y, rerender);
+      const bagsBottom = by - (out.reward ? 84 : 56);
+      this.lootSection(body, w, y, bagsBottom - y);
       if (out.reward) {
-        add(text(this, 0, y, 'Серия окончена. Все кубы и заряды зелий восстановлены. Лут забери в рюкзак до выхода.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
-      } else {
-        const left = SERIES_LENGTH - (store.state.arenaRun?.wins ?? 0);
-        add(text(this, 0, y, `До награды серии ${left === 1 ? 'остался 1 бой' : `осталось ${left} боя`}. Между боями кубы можно восстановить встроенными зельями.`, { size: 13, color: COLOR.inkQuiet, wrap: w }));
+        add(text(this, 0, bagsBottom + 8, 'Серия окончена. Все кубы и заряды зелий восстановлены. Лут забери в рюкзак до выхода.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
       }
     } else {
       const lines: Array<[string, string]> = [];
@@ -1145,23 +1175,15 @@ export class BattleScene extends BaseScene {
         y += Math.max(24, t.height + 8);
       }
     }
-    const by = m.card.innerH - 34;
+    if (win && out && this.loot.length) {
+      add(text(this, w / 2, by - 44, 'Незабранный лут пропадёт.', { size: 12, color: COLOR.lose }).setOrigin(0.5, 0));
+    }
     if (win && out?.reward) {
-      // серия закрыта: забрать лут, выпить/переложить из рюкзака и в меню
-      if (this.loot.length) add(text(this, w / 2, by - 44, 'Незабранный лут пропадёт.', { size: 12, color: COLOR.lose }).setOrigin(0.5, 0));
-      add(
-        new Button(this, w / 2 - 105, by, 'Рюкзак', {
-          variant: 'beige', width: 190, height: 50, size: 20,
-          onClick: () => openRucksack(this, this.data_.charUid),
-        }),
-      );
-      add(new Button(this, w / 2 + 105, by, 'В меню', { width: 190, height: 50, size: 20, onClick: () => this.go(SCENE.menu) }));
+      add(new Button(this, w / 2, by, 'В меню', { width: 190, height: 50, size: 20, onClick: () => this.go(SCENE.menu) }));
     } else if (win && out) {
-      const left = this.loot.length;
-      const warn = left ? ' Незабранный лут пропадёт.' : '';
       add(
-        new Button(this, w / 2 - 205, by, 'Забрать и выйти', {
-          variant: 'beige', width: 190, height: 50, size: 17,
+        new Button(this, w / 2 - 105, by, 'Забрать и выйти', {
+          variant: 'success', width: 190, height: 50, size: 17,
           onClick: () => {
             store.act('endRun');
             this.go(SCENE.menu);
@@ -1169,22 +1191,15 @@ export class BattleScene extends BaseScene {
         }),
       );
       add(
-        new Button(this, w / 2, by, 'Рюкзак', {
-          variant: 'beige', width: 190, height: 50, size: 20,
-          onClick: () => openRucksack(this, this.data_.charUid, { note: 'Между боями: выпить зелье, сменить оружие.' }),
-        }),
-      );
-      add(
-        new Button(this, w / 2 + 205, by, this.mode === 'players' ? 'Следующий соперник' : 'Следующий бой', {
+        new Button(this, w / 2 + 105, by, this.mode === 'players' ? 'Следующий соперник' : 'Следующий бой', {
           width: 190, height: 50, size: 18,
           onClick: () => this.go(SCENE.opponent, { charUid: this.data_.charUid } satisfies OpponentSceneData),
         }),
       );
-      if (warn) add(text(this, w / 2, by - 44, warn.trim(), { size: 12, color: COLOR.lose }).setOrigin(0.5, 0));
     } else if (!win && out?.retry) {
       add(
         new Button(this, w / 2 - 105, by, 'Сдаться', {
-          variant: 'beige', width: 190, height: 50, size: 20,
+          variant: 'danger', width: 190, height: 50, size: 20,
           onClick: () => {
             const res = surrenderRun(store.state);
             if (!res || !store.act('surrenderRun')) return;
@@ -1233,70 +1248,53 @@ export class BattleScene extends BaseScene {
     return top + LOOT_CELL + 12;
   }
 
-  private lootSection(body: Phaser.GameObjects.Container, w: number, y0: number, rerender: () => void): number {
-    const CELL = LOOT_CELL;
-    const GAP = LOOT_GAP;
-    const perRow = Math.floor((w + GAP) / (CELL + GAP));
+  private lootSection(body: Phaser.GameObjects.Container, w: number, y: number, h: number) {
+    const loot = this.loot;
     const c = store.state.characters.find((x) => x.uid === this.data_.charUid);
     const bag = c ? bagSlots(c) : [];
+    const layout = battleLootBags(this, body, w, y, h, {
+      loot: loot.length, capacity: bag.length, used: bag.filter(Boolean).length,
+    }, 'Кликни или перетащи предмет в свой рюкзак.');
+    const size = layout.cell;
+    const iconSize = Math.round(size * 0.69);
     const tooltipOf = (e: { itemId: string; level?: number }) => {
       const it = itemOf(e);
       return withUpgrade({ title: it.name, rows: itemRows(it).map((r) => [r.label, r.value, r.color] as [string, string, string?]), note: itemDescription(it) } as TooltipContent, it);
     };
     const take = (k: number, cell?: number) => {
-      const e = this.loot[k];
-      if (!e) return;
-      if (!store.act('lootTake', k, cell)) return this.cameras.main.shake(100, 0.002);
-      rerender();
+      if (!store.act('lootTake', k, cell)) this.cameras.main.shake(100, 0.002);
     };
-
-    let y = y0;
-    body.add(text(this, 0, y, `ЛУТ ВРАГА${this.loot.length ? ' · перетащи в рюкзак, клик — в первую свободную ячейку' : ''}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    y += 20;
-    const lootCells: Slot[] = [];
-    if (!this.loot.length) {
-      body.add(text(this, 0, y + 4, 'Всё забрано.', { size: 14 }));
-      y += 34;
-    } else {
-      this.loot.forEach((e, k) => {
-        const it = itemOf(e);
-        const slot = new Slot(this, CELL / 2 + (k % perRow) * (CELL + GAP), y + CELL / 2 + Math.floor(k / perRow) * (CELL + GAP), {
-          size: CELL,
-          tooltip: () => tooltipOf(e),
-          onClick: () => take(k),
-        });
-        slot.setContent(createItemIcon(this, it, CELL - 18), e.count).setItemGems(it);
-        body.add(slot);
-        lootCells.push(slot);
-      });
-      y += Math.ceil(this.loot.length / perRow) * (CELL + GAP) + 6;
-    }
-
-    body.add(text(this, 0, y, bag.length ? `ТВОЙ РЮКЗАК · ${bag.filter(Boolean).length}/${bag.length}` : 'РЮКЗАКА НЕТ — ЛУТ НЕКУДА ПОЛОЖИТЬ', { size: 12, color: bag.length ? COLOR.inkQuiet : COLOR.lose, letterSpacing: 1 }));
-    y += 20;
-    // выбросить из рюкзака — вещь ложится к луту врага: пока не ушёл с экрана, её можно забрать обратно
-    const drop = (k: number) => {
-      if (!store.act('lootDrop', k)) return;
-      rerender();
-    };
-    const bagCells: Slot[] = [];
-    bag.forEach((e, k) => {
-      const x = CELL / 2 + (k % perRow) * (CELL + GAP);
-      const cy = y + CELL / 2 + Math.floor(k / perRow) * (CELL + GAP);
-      const slot = new Slot(this, x, cy, { size: CELL, tooltip: () => (e ? { ...tooltipOf(e), note: `${tooltipOf(e).note ?? ''}\n× или перетащить к луту врага — выбросить.`.trim() } : null) });
-      if (e) slot.setContent(createItemIcon(this, itemOf(e), CELL - 18), e.count).setItemGems(itemOf(e));
+    const lootCells = loot.map((e, k) => {
+      const it = itemOf(e);
+      const { x, y } = layout.position('opponent', k);
+      const slot = new Slot(this, x, y, { size, alternate: true, tooltip: () => tooltipOf(e), onClick: () => take(k) });
+      slot.setContent(createItemIcon(this, it, iconSize), e.count).setItemGems(it);
       body.add(slot);
-      bagCells.push(slot);
-      if (e) body.add(crossButton(this, x + CELL / 2 - 7, cy - CELL / 2 + 7, () => drop(k), 'Выбросить (ляжет к луту врага)', 8));
+      return slot;
     });
-    if (bag.length) y += Math.ceil(bag.length / perRow) * (CELL + GAP) + 6;
-    // из лута — в выбранную ячейку рюкзака; внутри рюкзака — переложить; из рюкзака к луту — выбросить
-    enableSlotDrag(this, lootCells, this.loot.map((e) => itemOf(e)), CELL - 18, (from, to) => take(from, to), bagCells);
-    enableSlotDrag(this, bagCells, bag.map((e) => (e ? itemOf(e) : null)), CELL - 18, (from, to) => {
+
+    // Выложенное из рюкзака можно забрать обратно до выхода с экрана.
+    const drop = (k: number) => store.act('lootDrop', k);
+    const bagCells = bag.map((e, k) => {
+      const { x, y } = layout.position('player', k);
+      const slot = new Slot(this, x, y, {
+        size, alternate: true, tooltip: () => {
+          if (!e) return null;
+          const tip = tooltipOf(e);
+          return { ...tip, note: `${tip.note ?? ''}\n× или перетащи к луту врага — выбросить.`.trim() };
+        },
+      });
+      if (e) slot.setContent(createItemIcon(this, itemOf(e), iconSize), e.count).setItemGems(itemOf(e));
+      body.add(slot);
+      if (e) body.add(crossButton(this, x + size / 2 - 7, y - size / 2 + 7, () => drop(k), 'Выбросить (ляжет к луту врага)', Math.min(8, size / 6)));
+      return slot;
+    });
+    // Из лута — в выбранную ячейку рюкзака, из рюкзака — переложить или выбросить.
+    enableSlotDrag(this, lootCells, loot.map((e) => itemOf(e)), iconSize, (from, to) => take(from, to), bagCells);
+    enableSlotDrag(this, bagCells, bag.map((e) => (e ? itemOf(e) : null)), iconSize, (from, to) => {
       if (to < bagCells.length) {
         if (to !== from) store.act('moveInBag', this.data_.charUid, from, to);
       } else drop(from);
     }, [...bagCells, ...lootCells]);
-    return y;
   }
 }

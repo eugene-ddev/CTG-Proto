@@ -204,7 +204,7 @@ export class InventoryScene extends BaseScene {
           ),
         onClick: () => this.select(e.uid),
       });
-      slot.setContent(createItemIcon(this, item, SLOT - (e.where ? 26 : 18)), e.count).setItemGems(item);
+      slot.setContent(createItemIcon(this, item, SLOT - (e.where ? 28 : 24)), e.count).setItemGems(item);
       if (e.where) slot.setAccent(0x6b8f3a);
       if (this.multi) {
         if (this.picked.has(e.uid)) {
@@ -238,6 +238,7 @@ export class InventoryScene extends BaseScene {
     m.card.content.add(new Button(this, w / 2 - 105, 130, 'Отмена', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
     m.card.content.add(
       new Button(this, w / 2 + 105, 130, 'Разобрать', {
+        variant: 'danger',
         width: 190,
         height: 48,
         size: 20,
@@ -308,7 +309,7 @@ export class InventoryScene extends BaseScene {
     this.detailBody.add(text(this, w / 2, h - 60, picked.length ? `Вернётся ${refund} куб.` : '', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5));
     this.detailBody.add(
       new Button(this, w / 2, h - 26, 'Разобрать выбранное', {
-        variant: 'beige', width: w, height: 44, size: 18,
+        variant: 'danger', width: w, height: 44, size: 18,
         onClick: () => this.confirmMany(picked.length, pieces, refund),
       }).setEnabled(refund > 0),
     );
@@ -322,6 +323,7 @@ export class InventoryScene extends BaseScene {
     m.card.content.add(new Button(this, w / 2 - 105, 130, 'Отмена', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
     m.card.content.add(
       new Button(this, w / 2 + 105, 130, 'Разобрать', {
+        variant: 'danger',
         width: 190, height: 48, size: 20,
         onClick: () => {
           const ids = [...this.picked];
@@ -389,7 +391,7 @@ export class InventoryScene extends BaseScene {
       );
       this.detailBody.add(
         new Button(this, w - bw / 2, h - 26, `Разобрать · +${refund}`, {
-          variant: 'beige', width: bw, height: 44, size: 16,
+          variant: 'danger', width: bw, height: 44, size: 16,
           onClick: () => this.confirmDisassembly(entry.uid, item.name, refund),
         }).setEnabled(!!item.blueprintId),
       );
@@ -407,7 +409,7 @@ export class InventoryScene extends BaseScene {
     }
     this.detailBody.add(
       new Button(this, w / 2, h - 26, 'Разобрать', {
-        variant: 'beige',
+        variant: 'danger',
         width: w,
         height: 44,
         size: 18,

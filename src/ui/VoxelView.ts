@@ -47,6 +47,8 @@ export interface VoxelViewOpts {
   reserve?: number;
   /** Начальный поворот, градусы, кратно 90. */
   yaw?: number;
+  /** Скорость автоматического поворота в градусах в секунду. */
+  spinSpeed?: number;
   /** Наведение на блок: подсветка и события blockover / blockout / blockclick. */
   interactive?: boolean;
   /** Поворот жестом (по умолчанию да); false — модель стоит, клики по блокам работают. */
@@ -57,8 +59,17 @@ export interface VoxelViewOpts {
   outlineOf?: (index: number) => number | undefined;
   /** Треугольник у пола перед моделью: куда смотрит перёд (+Z) — с этой стороны её бьют (этап 5). */
   showFront?: boolean;
+  /** Подставка в плоскости пола модели. */
+  pedestal?: boolean;
 }
 
+export function pedestalShape(blocks: BlockGeometry[], pivot: Vec3) {
+  return {
+    floor: Math.min(...blocks.map(({ pos }) => pos[1])) - 0.5,
+    radius: Math.max(...blocks.map(({ pos }) => Math.hypot(pos[0] - pivot[0], pos[2] - pivot[2]))) + 1.12,
+    height: 0.52,
+  };
+}
 /** Пунктирный замкнутый контур (в Phaser Graphics нет пунктира). Фаза сквозная по периметру. */
 function dashedPolygon(g: Phaser.GameObjects.Graphics, pts: Phaser.Math.Vector2[], dash: number, gap: number) {
   let phase = 0; // сколько уже пройдено в текущем периоде dash+gap
@@ -240,8 +251,8 @@ export class VoxelView extends Phaser.GameObjects.Container {
       });
       this.once(Phaser.GameObjects.Events.DESTROY, () => pulse.remove());
     }
-    if (opts.equipped) {
-      const onUpdate = () => this.animTick();
+    if (opts.equipped || opts.spinSpeed) {
+      const onUpdate = (_time: number, delta: number) => this.animTick(delta);
       scene.events.on(Phaser.Scenes.Events.UPDATE, onUpdate);
       this.once(Phaser.GameObjects.Events.DESTROY, () => scene.events.off(Phaser.Scenes.Events.UPDATE, onUpdate));
     }
@@ -249,9 +260,12 @@ export class VoxelView extends Phaser.GameObjects.Container {
     scene.add.existing(this);
   }
 
-  /** Кадр анимации предметов: покачивание, удары, артефакты. */
-  private animTick() {
+  /** Кадр поворота модели и анимации предметов. */
+  private animTick(delta: number) {
     if (!this.active) return;
+    const speed = this.opts.spinSpeed;
+    const spinning = !!speed && !this.drag && !this.rotating?.isPlaying();
+    if (spinning) this.yaw = (this.yaw + speed * delta / 1000) % 360;
     const now = this.scene.time.now;
     for (const [slot, a] of this.actions) {
       const u = (now - a.start) / a.dur;
@@ -263,7 +277,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
       if (u >= 1) this.actions.delete(slot);
     }
     if (this.bodyAnim && now - this.bodyAnim.start >= this.bodyAnim.dur) this.bodyAnim = undefined;
-    if ((this.opts.idle && this.opts.equipped?.some((e) => e)) || this.actions.size || this.bodyAnim) this.redraw();
+    if (spinning || (this.opts.idle && this.opts.equipped?.some((e) => e)) || this.actions.size || this.bodyAnim) this.redraw();
   }
 
   /** Сменить предметы в слотах. */
@@ -493,6 +507,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
     const n = this.prepared.length;
     this.faces = projectModel(items.length ? [...this.prepared, ...prepareModel(items)] : this.prepared, { yaw: this.yaw, pivot: this.effPivot() });
     const g = this.gfx.clear();
+    if (this.opts.pedestal) this.drawPedestal(g);
     const look = this.opts.lookOf;
     const ghostOf = (i: number) => this.opts.ghostColor?.(i) ?? GHOST_ACCENT;
     let hasGhost = false;
@@ -551,6 +566,31 @@ export class VoxelView extends Phaser.GameObjects.Container {
     this.hasGhost = hasGhost;
     this.drawSlots();
     return this;
+  }
+
+  private drawPedestal(g: Phaser.GameObjects.Graphics) {
+    const { floor, radius, height } = pedestalShape(this.opts.blocks, this.pivot);
+    const project = (x: number, y: number, z: number) => {
+      const p = projectPoint([this.pivot[0] + x, y, this.pivot[2] + z], this.yaw, this.pivot);
+      return new Phaser.Math.Vector2(p.x * this.px, p.y * this.px + this.offsetY);
+    };
+    const circle = (y: number, r: number) => Array.from({ length: 48 }, (_, i) => {
+      const angle = i * Math.PI / 24;
+      return project(Math.cos(angle) * r, y, Math.sin(angle) * r);
+    });
+    g.fillStyle(0x412416).fillPoints(circle(floor - height, radius), true);
+    const topRadius = radius * 0.98;
+    const face = circle(floor, topRadius);
+    g.fillStyle(0x976238).fillPoints(face, true);
+    g.lineStyle(2, 0x4d2b17, 0.7);
+    for (const offset of [-0.68, -0.28, 0.14, 0.54]) {
+      const z = offset * topRadius;
+      const end = Math.sqrt(topRadius ** 2 - z ** 2) * 0.98;
+      const left = project(-end, floor, z);
+      const right = project(end, floor, z);
+      g.lineBetween(left.x, left.y, right.x, right.y);
+    }
+    g.lineStyle(1.5, 0xc89b54).strokePoints(face, true);
   }
 
   /** Пятна только внутри выпуклой видимой грани — 2D-запасной вариант текстурной маски. */
