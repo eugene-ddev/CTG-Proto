@@ -33,7 +33,7 @@ import { WOOD_COLOR as COLOR, DEPTH, GAME_H, GAME_W, WOOD_STAT_COLOR as STAT_COL
 import { VoxelView, type BlockLook } from '../ui/VoxelView';
 import { Battle3DLayer, webglAvailable } from '../render3d/Battle3DLayer';
 import type { AttackCtx, Fighter3D } from '../render3d/Fighter3D';
-import { canUseFullscreen } from '../mobile';
+import { showFullscreenControl } from '../mobile';
 import { shade } from '../render/iso';
 
 /** Пауза между ходами, мс (TurnDelay клиента — 0.35 с; в прототипе медленнее, чтобы успеть рассмотреть). */
@@ -258,7 +258,7 @@ export class BattleScene extends BaseScene {
     this.speedBtn = new Button(this, GAME_W - 16 - 78, GAME_H - 72, '', { variant: 'beige', width: 156, height: 44, size: 18, onClick: () => this.toggleSpeed() });
     this.speedBtn.setCaption(this.speedCaption());
     // Меню боя справа сверху, левее иконки полноэкранного режима, если она доступна.
-    const burger = new Button(this, GAME_W - (canUseFullscreen() ? 96 : 44), 44, '', { variant: 'beige', width: 56, height: 50, onClick: () => this.pause() });
+    const burger = new Button(this, GAME_W - (showFullscreenControl() ? 96 : 44), 44, '', { variant: 'beige', width: 56, height: 50, onClick: () => this.pause() });
     const lines = this.add.graphics();
     lines.fillStyle(0x4a2a12, 1);
     for (const dy of [-10, -2, 6]) lines.fillRoundedRect(-13, dy - 2, 26, 4, 2);
@@ -285,7 +285,7 @@ export class BattleScene extends BaseScene {
   private buildSide(f: Fighter): SideView {
     const right = f.side === 'enemy';
     // шапка бойца: имя и полоски у верхнего края; справа отступ под бургер
-    const edge = right ? GAME_W - (canUseFullscreen() ? 140 : 88) : 28;
+    const edge = right ? GAME_W - (showFullscreenControl() ? 140 : 88) : 28;
     const ox = right ? 1 : 0;
     const barX = right ? edge - BAR_W : edge;
     const name = text(this, edge, 16, f.name, { kind: 'display', size: 24, color: COLOR.light }).setOrigin(ox, 0);

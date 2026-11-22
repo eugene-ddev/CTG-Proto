@@ -8,8 +8,8 @@ import { Modal } from '../ui/Modal';
 import { isTyping } from '../ui/TextField';
 import { attachTooltip } from '../ui/Tooltip';
 import { text } from '../ui/text';
-import { COLOR, GAME_W, WOOD_COLOR, setWoodTheme } from '../ui/theme';
-import { canUseFullscreen, toggleFullscreen } from '../mobile';
+import { COLOR, DEPTH, GAME_W, WOOD_COLOR, setWoodTheme } from '../ui/theme';
+import { fullscreenHelp, isFullscreen, showFullscreenControl, toggleFullscreen } from '../mobile';
 import { SCENE, type SceneKey } from './keys';
 import { store } from '../game/store';
 import type { PlayerState } from '../core/state';
@@ -91,24 +91,36 @@ export abstract class BaseScene extends Phaser.Scene {
         if (!this.children.list.some((c) => c instanceof Modal) && !isTyping(this)) leave();
       });
     }
-    if (canUseFullscreen()) {
-      const icon = this.add.graphics().setPosition(GAME_W - 24, 46).setDepth(2);
-      const draw = (color: number) => {
-        icon.clear().lineStyle(3, color, 1);
-        for (const [x1, y1, x2, y2] of [
-          [-12, -5, -12, -12], [-12, -12, -5, -12],
-          [5, -12, 12, -12], [12, -12, 12, -5],
-          [-12, 5, -12, 12], [-12, 12, -5, 12],
-          [12, 5, 12, 12], [5, 12, 12, 12],
-        ]) icon.lineBetween(x1, y1, x2, y2);
-      };
-      draw(0xa9a7a2);
-      const hit = this.add.zone(GAME_W - 24, 46, 44, 44).setInteractive({ useHandCursor: true }).setDepth(2);
-      hit.on('pointerover', () => draw(COLOR.highlight));
-      hit.on('pointerout', () => draw(0xa9a7a2));
-      hit.on('pointerup', () => { if (!isDragRelease(this)) void toggleFullscreen(); });
-      attachTooltip(hit, () => ({ title: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'На весь экран' }));
+    if (showFullscreenControl()) this.addFullscreenControl();
+  }
+
+  private addFullscreenControl() {
+    let help: Phaser.GameObjects.Container | undefined;
+    const button = new Button(this, GAME_W - 35, 46, '', {
+      variant: 'wood', width: 58, height: 52, onClick: () => {
+        help?.destroy();
+        void toggleFullscreen().then((ok) => {
+          if (ok || !button.active || !this.sys.isActive()) return;
+          help?.destroy();
+          const w = 492;
+          const note = text(this, 20, 17, fullscreenHelp(), { size: 18, wrap: w - 40 });
+          const notice = this.add.container(GAME_W - w - 14, 78, [
+            panel(this, 0, 0, w, note.height + 34, 'light'), note,
+          ]).setDepth(DEPTH.tooltip);
+          help = notice;
+          this.time.delayedCall(7000, () => notice.destroy());
+        });
+      },
+    }).setDepth(2);
+    const icon = this.add.graphics({ y: -2 }).lineStyle(3, 0xfff3d6);
+    for (const x of [-12, 12]) {
+      for (const y of [-12, 12]) {
+        icon.lineBetween(x, y, x * 0.4, y);
+        icon.lineBetween(x, y, x, y * 0.4);
+      }
     }
+    button.addAt(icon, button.getIndex(button.hit));
+    attachTooltip(button.hit, () => ({ title: isFullscreen() ? 'Выйти из полноэкранного режима' : 'На весь экран' }));
   }
 
   /** Верхнее меню-табы: из любого раздела в любой. */

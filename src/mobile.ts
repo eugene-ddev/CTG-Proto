@@ -3,27 +3,73 @@
 import type Phaser from 'phaser';
 
 /** Основной ввод — палец (телефон, планшет). */
-export const isTouchDevice = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+const isTouchDevice = typeof window !== 'undefined' && (
+  window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0
+);
 
 type OrientationLock = ScreenOrientation & { lock?: (o: 'landscape') => Promise<void> };
+type WebKitDocument = Document & {
+  webkitFullscreenEnabled?: boolean;
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => void | Promise<void>;
+};
+type WebKitElement = HTMLElement & { webkitRequestFullscreen?: () => void | Promise<void> };
 
-/** Полноэкранный режим доступен только по явной кнопке в шапке, не по касанию любого места. */
-export function canUseFullscreen() {
-  return document.fullscreenEnabled && typeof document.documentElement.requestFullscreen === 'function';
+function fullscreenApi() {
+  const doc = document as WebKitDocument;
+  const root = doc.documentElement as WebKitElement;
+  if (doc.fullscreenEnabled && typeof root.requestFullscreen === 'function') return 'standard';
+  if (doc.webkitFullscreenEnabled && typeof root.webkitRequestFullscreen === 'function') return 'webkit';
+  return null;
+}
+
+export function isFullscreen() {
+  return !!(document.fullscreenElement || (document as WebKitDocument).webkitFullscreenElement);
+}
+
+/** На тачскрине кнопка также подсказывает, как открыть игру без панелей браузера. */
+export function showFullscreenControl() {
+  if (isFullscreen()) return true;
+  const installed = window.matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches
+    || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return !installed && (isTouchDevice || fullscreenApi() !== null);
 }
 
 /** Войти / выйти по кнопке «На весь экран». На телефоне по возможности фиксируем горизонтальную ориентацию. */
-export async function toggleFullscreen() {
-  if (!canUseFullscreen()) return;
+export async function toggleFullscreen(): Promise<boolean> {
+  const doc = document as WebKitDocument;
+  const root = doc.documentElement as WebKitElement;
   try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else {
-      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
-      if (isTouchDevice) await (screen.orientation as OrientationLock | undefined)?.lock?.('landscape');
+    if (doc.fullscreenElement) {
+      await doc.exitFullscreen();
+      return true;
     }
+    if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen();
+      return true;
+    }
+    const api = fullscreenApi();
+    if (api === 'standard') await root.requestFullscreen({ navigationUI: 'hide' });
+    else if (api === 'webkit') await root.webkitRequestFullscreen!();
+    else return false;
   } catch {
-    // Отказ браузера или запрета ориентации — не ошибка игры.
+    return false;
   }
+  if (isTouchDevice) {
+    try {
+      await (screen.orientation as OrientationLock | undefined)?.lock?.('landscape');
+    } catch {
+      // Полноэкранный режим уже включён, фиксировать ориентацию браузер может запретить.
+    }
+  }
+  return true;
+}
+
+export function fullscreenHelp() {
+  const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
+  if (appleMobile) return 'Открой игру в Safari. Выбери «Поделиться» → «На экран “Домой”» и запусти игру с иконки.';
+  return 'Открой игру в отдельной вкладке браузера и снова нажми кнопку «На весь экран».';
 }
 
 /** Поворот и появление/скрытие панелей браузера: размер окна меняется не сразу — пересчитать с запасом. */
@@ -39,4 +85,5 @@ export function setupViewport(game: Phaser.Game) {
     window.visualViewport?.addEventListener('resize', refresh);
   }
   document.addEventListener('fullscreenchange', refresh);
+  document.addEventListener('webkitfullscreenchange', refresh);
 }
