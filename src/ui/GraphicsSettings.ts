@@ -5,10 +5,6 @@ import { Modal } from './Modal';
 import { text } from './text';
 import { WOOD_COLOR } from './theme';
 
-export function graphicsSettingsButton(scene: Phaser.Scene, x: number, y: number, onClick: () => void) {
-  return new Button(scene, x, y, 'Настройки', { variant: 'wood', width: 164, height: 48, size: 16, onClick });
-}
-
 const ON_OFF = [true, false] as const;
 
 export function graphicsSettings(scene: Phaser.Scene, initial: Readonly<BattleGraphics>, onChange: (settings: BattleGraphics) => void) {

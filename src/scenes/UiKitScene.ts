@@ -39,12 +39,13 @@ import { BattleResultModal } from '../ui/BattleResultModal';
 import { battleLootBags } from '../ui/BattleLootBags';
 import { BLUEPRINT_TILE_W, BlueprintTile } from '../ui/BlueprintTile';
 import { fillCharacterInfo } from '../ui/CharacterInfo';
-import { graphicsSettings, graphicsSettingsButton } from '../ui/GraphicsSettings';
+import { graphicsSettings } from '../ui/GraphicsSettings';
 import { FONT } from '../ui/fonts';
 import { createItemIcon } from '../ui/ItemIcon';
 import { fillItemInfo } from '../ui/itemInfo';
 import { openItemPicker } from '../ui/ItemPicker';
 import { Modal } from '../ui/Modal';
+import { Medallion } from '../ui/Medallion';
 import { pvpEntryDialog, pvpExitDialog } from '../ui/PvpDialogs';
 import { Pager } from '../ui/Pager';
 import { Card, panel, type PanelVariant } from '../ui/Panel';
@@ -306,6 +307,13 @@ export class UiKitScene extends BaseScene {
     section('Кнопки и ввод', 566, (card) => this.controls(card));
     section('Слайдеры', 446, (card) => this.sliders(card));
     section('Круглые кнопки', 434, (card) => this.characterShortcuts(card));
+    section('Медальон главного экрана', 290, (card) => {
+      const { content, innerW: w } = card;
+      content.add([
+        panel(this, 0, 0, w, 148, 'brown'),
+        new Medallion(this, w / 2, 60, 'Настройки', 'settings', () => this.showGraphicsSettingsDemo()),
+      ]);
+    });
 
     list.layout(y - 24);
   }
@@ -412,8 +420,8 @@ export class UiKitScene extends BaseScene {
       preview(card.innerW - half / 2, 23, 'Вход в PvP', () => pvpEntryDialog(this, () => {})),
       preview(card.innerW - half / 2, 76, 'Выход из PvP', () => pvpExitDialog(this, async () => true)),
     ]);
+    this.previewButton(card, 129, 'Настройки графики', () => this.showGraphicsSettingsDemo());
     card.content.add([
-      graphicsSettingsButton(this, card.innerW / 2, 129, () => graphicsSettings(this, DEFAULT_BATTLE_GRAPHICS, () => {})),
       preview(half / 2, 182, 'Лог боя', () => this.showDemoLog()),
       preview(card.innerW - half / 2, 182, 'Пауза', () => this.showDemoPause()),
     ]);
@@ -433,6 +441,10 @@ export class UiKitScene extends BaseScene {
       tooltip: ({ item }) => itemTip(item),
       emptyText: 'В инвентаре и рюкзаке нет подходящих артефактов.',
     }));
+  }
+
+  private showGraphicsSettingsDemo() {
+    graphicsSettings(this, DEFAULT_BATTLE_GRAPHICS, () => {});
   }
 
   private showArenaPicker() {

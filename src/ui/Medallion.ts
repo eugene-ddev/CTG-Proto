@@ -6,7 +6,7 @@ import { WOOD_COLOR } from './theme';
 import { uiIcon } from './UiIcon';
 import { WOOD_TEX } from './woodTextures';
 
-type MedallionIcon = 'character' | 'inventory' | 'blueprint' | 'rating' | 'journal';
+type MedallionIcon = 'character' | 'inventory' | 'blueprint' | 'rating' | 'journal' | 'settings';
 
 /** Медальон навигации с отдельной зоной нажатия для эмблемы и подписи. */
 export class Medallion extends Phaser.GameObjects.Container {
@@ -40,6 +40,7 @@ export function lobbyMedallions(scene: Phaser.Scene, open: Record<MedallionIcon,
     [174, 268, 'Персонаж', 'character'],
     [174, 407, 'Чертежи', 'blueprint'],
     [174, 546, 'Рейтинг', 'rating'],
+    [1106, 198, 'Настройки', 'settings'],
     [1106, 337, 'Инвентарь', 'inventory'],
     [1106, 476, 'Журнал', 'journal'],
   ] as const;
