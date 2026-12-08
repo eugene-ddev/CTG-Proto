@@ -11,17 +11,20 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type { BlockShape, CharacterBlueprintSlot, ItemModel, Vec3 } from '../data/types';
-import { IDLE_KEYS, artifactPose, placeItem, samplePose } from '../render/anim';
-import { PITCH_DEG, eulerMatrix, mmul, mul, quatMatrix, shade, type Mat3 } from '../render/iso';
+import { EFFECT_TINT, idleItemPose, itemTransform } from '../render/anim';
+import { PITCH_DEG, eulerMatrix, quatMatrix, shade, type Mat3 } from '../render/iso';
+import { isWeaponSteel } from '../render/weaponElements';
 import { BLOCK_EDGES, blockEdges, blockGeometry, blockMapsLoaded, blockMaterial, unityColor } from '../render3d/blocks';
+import { Fx } from '../render3d/fx';
 import { renderPreview } from '../render3d/preview';
+import { WeaponFx } from '../render3d/weaponFx';
 import { applyWarmTavernLighting, woodSurfaceTexture } from '../render3d/warmLighting';
 import { WOOD_TEX } from './woodTextures';
 import { setDragging } from './dragGuard';
 import { text } from './text';
 import { COLOR, usesWoodTheme } from './theme';
 import {
-  DRAG_DEG_PER_PX, DRAG_THRESHOLD, GHOST_ACCENT, GHOST_BLOCK, NEUTRAL_BLOCK, fitModel, hexToNum, lighten, pedestalShape, type BlockLook, type VoxelViewOpts,
+  DRAG_DEG_PER_PX, DRAG_THRESHOLD, GHOST_ACCENT, GHOST_BLOCK, NEUTRAL_BLOCK, fitModel, hexToNum, lighten, pedestalExtent, pedestalShape, type BlockLook, type VoxelViewOpts,
 } from './VoxelView';
 
 /** Запас вокруг рамки, px: тень, треугольник «перёд» и кольцо починки не обрезаются. */
@@ -61,6 +64,16 @@ interface BlockObj {
   markBack: LineSegments2;
 }
 
+interface ItemRig {
+  index: number;
+  slot: CharacterBlueprintSlot;
+  scale: number;
+  group: Group;
+  meshes: Mesh<BufferGeometry, MeshStandardMaterial>[];
+  glowing: MeshStandardMaterial[];
+  effects?: WeaponFx;
+}
+
 let counter = 0;
 
 export class VoxelView3D extends Phaser.GameObjects.Container {
@@ -69,6 +82,10 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
   private readonly yawGroup = new Group();
   private readonly model = new Group();
   private readonly items = new Group();
+  private readonly itemRigs: ItemRig[] = [];
+  private effects?: Fx;
+  private effectsClock = 0;
+  private readonly t0: number;
   private readonly blocks: BlockObj[] = [];
   private readonly lineMats: LineMaterial[] = [];
   private readonly thinSolid = new LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.16 });
@@ -97,13 +114,18 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
 
   constructor(scene: Phaser.Scene, x: number, y: number, private opts: VoxelViewOpts) {
     super(scene, x, y);
+    this.t0 = scene.time.now;
     this.yaw = opts.yaw ?? 0;
     const fit = fitModel(opts);
     this.px = fit.px;
     this.pivot = fit.pivot;
-    const margin = MARGIN + (opts.pedestal ? 36 : 0);
-    this.rw = Math.ceil(opts.width + margin * 2);
-    this.rh = Math.ceil(opts.height + margin * 2);
+    if (opts.faintOutline) {
+      this.thinFaint.color.set(opts.faintOutline.color);
+      this.thinFaint.opacity = opts.faintOutline.opacity;
+    }
+    const disk = opts.pedestal ? pedestalExtent(opts.blocks, fit) : undefined;
+    this.rw = Math.ceil(2 * (Math.max(opts.width / 2, disk?.halfWidth ?? 0) + MARGIN));
+    this.rh = Math.ceil(2 * (Math.max(opts.height / 2, disk?.bottom ?? 0, -(disk?.top ?? 0)) + MARGIN));
 
     // камера: та же проекция, что у изометрии; центр вращения модели — в точке, сдвинутой на offsetY от центра рамки
     const k = this.px;
@@ -187,6 +209,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
         this.yaw = (this.yaw + speed * delta / 1000) % 360;
         this.applyYaw();
       }
+      if (this.active) this.updateItems(delta);
       this.tick();
     };
     scene.events.on(Phaser.Scenes.Events.UPDATE, onUpdate);
@@ -224,31 +247,86 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     return m;
   }
 
-  /** Предметы в слотах — неподвижно, в позе покоя (на превью не качаются). */
+  /** Блоки каждого предмета двигаются вместе с группой слота. */
   private buildItems() {
-    for (const child of [...this.items.children]) {
-      this.items.remove(child);
-      if (child instanceof Mesh) (child.material as MeshStandardMaterial).dispose();
-    }
+    this.clearItems();
     const eq = this.opts.equipped, slots = this.opts.slots;
     if (!eq || !slots) return;
     eq.forEach((model: ItemModel | null, k) => {
       const sl: CharacterBlueprintSlot | undefined = slots[k];
       if (!model || !sl) return;
-      const pose = sl.type === 'Artifact' ? artifactPose(0) : samplePose(IDLE_KEYS, 0);
-      for (const b of placeItem(model.blocks, sl.pos, sl.isLeftHand, pose, { slot: sl.scale, model: model.scale })) {
+      const group = new Group();
+      group.matrixAutoUpdate = false;
+      const effects = sl.type === 'Hand' ? this.opts.slotEffects?.[k] : undefined;
+      const element = effects?.find((effect) => effect !== 'shield' && effect !== 'burn');
+      const glowing: MeshStandardMaterial[] = [];
+      const meshes = model.blocks.map((b) => {
         const color = b.color ? hexToNum(b.color) : NEUTRAL_BLOCK;
         const mesh = new Mesh(blockGeometry(b.shape), blockMaterial(b.shape, color, b.opacity ?? 1));
         const r = (b.quat ? quatMatrix(b.quat) : eulerMatrix(b.rot)).map((row) => row.map((v) => v * (b.scale ?? 1))) as Mat3;
-        const xf = b.xf!;
-        const t = mul(xf.m, b.pos);
         mesh.matrixAutoUpdate = false;
-        setFromMat3(mesh.matrix, mmul(xf.m, r), [t[0] + xf.t[0], t[1] + xf.t[1], t[2] + xf.t[2]]);
+        setFromMat3(mesh.matrix, r, b.pos);
         mesh.castShadow = (b.opacity ?? 1) >= 1;
         mesh.receiveShadow = true;
-        this.items.add(mesh);
+        if (element && isWeaponSteel(b)) {
+          mesh.material.emissive.set(EFFECT_TINT[element]);
+          mesh.material.emissiveIntensity = 0.5;
+          glowing.push(mesh.material);
+        }
+        group.add(mesh);
+        return mesh;
+      });
+      const rig: ItemRig = { index: k, slot: sl, scale: model.scale, group, meshes, glowing };
+      if (effects?.some((effect) => effect !== 'shield') && model.blocks.some(isWeaponSteel)) {
+        const { floor, radius } = pedestalShape(this.opts.blocks, this.pivot);
+        this.effects ??= new Fx(this.three, floor - this.pivot[1], this.opts.pedestal ? radius * 0.98 : undefined);
+        rig.effects = new WeaponFx(this.effects, group, model.blocks, meshes, effects, this.scene.time.now);
       }
+      this.poseItem(rig);
+      this.items.add(group);
+      this.itemRigs.push(rig);
     });
+  }
+
+  private clearItems() {
+    for (const rig of this.itemRigs) {
+      rig.effects?.dispose();
+      for (const mesh of rig.meshes) mesh.material.dispose();
+    }
+    this.itemRigs.length = 0;
+    this.items.clear();
+  }
+
+  private poseItem(rig: ItemRig) {
+    const { slot, index, scale, group } = rig;
+    const elapsed = this.opts.idle ? this.scene.time.now - this.t0 : undefined;
+    const pose = idleItemPose(slot.type === 'Artifact', index, elapsed);
+    const { m, t } = itemTransform(slot.pos, slot.isLeftHand, pose, { slot: slot.scale, model: scale });
+    setFromMat3(group.matrix, m, t);
+    group.matrixWorldNeedsUpdate = true;
+  }
+
+  private updateItems(delta: number) {
+    if (this.opts.idle && this.itemRigs.length) {
+      for (const rig of this.itemRigs) this.poseItem(rig);
+      this.dirty = true;
+    }
+    if (!this.effects) return;
+    const dt = Math.min(delta, 50) / 1000;
+    const now = this.scene.time.now;
+    this.effectsClock += dt;
+    const emit = this.effectsClock >= 0.07;
+    if (emit) {
+      this.effectsClock = 0;
+      this.items.updateWorldMatrix(true, true);
+    }
+    const glow = 0.5 + 0.15 * Math.sin(now / 170);
+    for (const rig of this.itemRigs) {
+      for (const material of rig.glowing) material.emissiveIntensity = glow;
+      if (emit) rig.effects?.emit(now);
+    }
+    this.effects.update(dt);
+    this.dirty = true;
   }
 
   /** Треугольник у пола перед моделью, остриём вдоль +Z (куда смотрит перёд): с этой стороны её бьют. */
@@ -329,9 +407,9 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
   }
 
   /** Блок под указателем: луч из камеры; недостроенные и скрытые блоки пропускаются, предметы не нажимаются. */
-  private blockAt(p: Phaser.Input.Pointer): number | null {
+  blockAt(p: { x: number; y: number }): number | null {
     const local = this.getWorldTransformMatrix().applyInverse(p.x, p.y);
-    if (Math.abs(local.x) > this.opts.width / 2 || Math.abs(local.y) > this.opts.height / 2) return null;
+    if (Math.abs(local.x) > this.rw / 2 || Math.abs(local.y) > this.rh / 2) return null;
     this.raycaster.setFromCamera(new Vector2(local.x / (this.rw / 2), -local.y / (this.rh / 2)), this.camera);
     this.three.updateMatrixWorld(true);
     const look = this.opts.lookOf;
@@ -344,7 +422,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     return null;
   }
 
-  private hover(i: number | null) {
+  hover(i: number | null) {
     if (i === this.hovered) return;
     this.hovered = i;
     this.redraw();
@@ -378,13 +456,20 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     return this;
   }
 
+  setYaw(yaw: number) {
+    this.rotating?.stop();
+    this.yaw = yaw;
+    this.applyYaw();
+  }
+
   private applyYaw() {
     this.yawGroup.rotation.y = this.yaw * DEG;
     this.redraw();
   }
 
-  setEquipped(equipped: VoxelViewOpts['equipped']) {
+  setEquipped(equipped: VoxelViewOpts['equipped'], slotEffects?: VoxelViewOpts['slotEffects']) {
     this.opts.equipped = equipped;
+    this.opts.slotEffects = slotEffects;
     this.buildItems();
     return this.redraw();
   }
@@ -586,7 +671,8 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
   private dispose() {
     for (const o of this.blocks) o.mesh.material.dispose();
     for (const m of this.lineMats) m.dispose();
-    this.items.traverse((c) => c instanceof Mesh && (c.material as MeshStandardMaterial).dispose());
+    this.clearItems();
+    this.effects?.dispose();
     for (const d of this.disposables) d.dispose();
     this.sun.shadow.dispose();
   }

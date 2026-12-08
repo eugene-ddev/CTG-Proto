@@ -2,12 +2,12 @@
 // Содержимое рюкзака под риском: при поражении в PvP оно пропадает вместе с оружием в руках; уровень рюкзака остаётся.
 import Phaser from 'phaser';
 import { COMBAT, getBlueprint, getItem, hasItem } from '../data/catalog';
-import { STAT_LABEL_GEN, itemRows } from '../data/labels';
+import { STAT_LABEL_GEN, itemDescription, itemRows } from '../data/labels';
 import { withUpgrade } from './upgradeTip';
 import { STATS, type CharacterBlueprint, type Item } from '../data/types';
-import { bagSlots, characterStats, itemOf, requirementGap } from '../core/character';
+import { artifactSettingsOf, bagSlots, characterStats, itemOf, requirementGap } from '../core/character';
 import { rucksackUpgradeInfo } from '../core/upgrade';
-import { enableSlotDrag } from './bagDrag';
+import { enableRucksackDrag } from './bagDrag';
 import { store as playerStore } from '../game/store';
 import { Button } from './Button';
 import { crossButton } from './CrossButton';
@@ -21,6 +21,8 @@ import { attachTooltip } from './Tooltip';
 import { COLOR, STAT_COLOR } from './theme';
 
 const CELL = 64;
+const COLUMNS = 9;
+const ROW_STEP = CELL + 10;
 
 type Pick = { kind: 'bag'; cell: number } | { kind: 'slot'; slot: number } | null;
 
@@ -28,12 +30,12 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
   const store = opts.playerStore ?? playerStore;
   const opened = store.state.characters.find((x) => x.uid === charUid);
   // рюкзаки на 12 и 18 ячеек — в два ряда: окно выше
-  const perRow = Math.floor((760 - 60 + 10) / (CELL + 10));
-  const extraRows = Math.max(0, Math.ceil((opened ? bagSlots(opened).length : 0) / perRow) - 1);
-  const m = new Modal(scene, { title: opts.title ?? 'Рюкзак и зелья', width: 760, height: 630 + extraRows * (CELL + 10) });
+  const extraRows = Math.max(0, Math.ceil((opened ? bagSlots(opened).length : 0) / COLUMNS) - 1);
+  const m = new Modal(scene, { title: opts.title ?? 'Рюкзак и зелья', width: 760, height: 630 + extraRows * ROW_STEP });
   const body = scene.add.container(0, 0);
   m.card.content.add(body);
   const w = m.card.innerW;
+  const columnStep = (w - CELL) / (COLUMNS - 1);
   let pick: Pick = null;
 
   const render = () => {
@@ -42,36 +44,45 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
     if (!c) return;
     const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
     const cells = bagSlots(c);
+    const onArena = store.state.arenaRun?.charUid === charUid;
     const stats = characterStats(bp, c.blockStats);
     if (opts.note) body.add(text(scene, 0, -4, opts.note, { size: 13, color: COLOR.inkQuiet, wrap: w }));
     let y = opts.note ? 26 : 0;
 
     body.add(text(scene, 0, y, 'ЗЕЛЬЯ ПЕРСОНАЖА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     body.add(potionBelt(scene, c, 0, y + 20, render, { playerStore: store }));
-    const bagUp = rucksackUpgradeInfo(store.state, charUid)!;
-    const nextCapacity = COMBAT.characterUpgrades.rucksackLevels[bagUp.level]?.capacity;
-    const up = new Button(scene, w - 145, y + 48, bagUp.reason === 'max' ? 'Рюкзак · максимум' : `Рюкзак ${cells.length} → ${nextCapacity} · 1 набор`, {
-      variant: 'beige', width: 290, height: 44, size: 15,
-      onClick: () => store.act('upgradeRucksack', charUid),
-    }).setEnabled(bagUp.ok);
-    attachTooltip(up.hit, () => ({ title: 'Набор кожевника', rows: [['Нужно', '1'], ['Есть', String(bagUp.have)]], note: 'Уровень и ячейки рюкзака сохраняются при поражении.' }));
-    body.add(up);
+    const bagUp = onArena ? null : rucksackUpgradeInfo(store.state, charUid);
+    if (bagUp) {
+      const nextCapacity = COMBAT.characterUpgrades.rucksackLevels[bagUp.level]?.capacity;
+      const up = new Button(scene, w - 145, y + 48, bagUp.reason === 'max' ? 'Рюкзак · максимум' : `Рюкзак ${cells.length} → ${nextCapacity} · 1 набор`, {
+        variant: 'beige', width: 290, height: 44, size: 15,
+        onClick: () => store.act('upgradeRucksack', charUid),
+      }).setEnabled(bagUp.ok);
+      attachTooltip(up.hit, () => ({ title: 'Набор кожевника', rows: [['Нужно', '1'], ['Есть', String(bagUp.have)]], note: 'Уровень и ячейки рюкзака сохраняются при поражении.' }));
+      body.add(up);
+    }
     y += POTION_BELT_HEIGHT + 42;
 
     // надето: руки и артефакты
     body.add(text(scene, 0, y, 'НАДЕТО', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     y += 20;
+    const hands: Array<{ cell: Slot; ref: number; item: Item | null }> = [];
     bp.slots.forEach((sl, k) => {
       if (sl.type !== 'Hand' && sl.type !== 'Artifact') return;
       const e = c.equipment[k];
       // пустые слоты артефактов пока скрыты
       if (sl.type === 'Artifact' && !e) return;
       const item = e && hasItem(e.itemId) ? itemOf(e) : null;
+      const settings = item?.kind === 'artifact' && item.artifact ? artifactSettingsOf(c, k) : undefined;
       const label = sl.type === 'Hand' ? (sl.isLeftHand ? 'Л' : 'П') : `А${k - 1}`;
       const s = new Slot(scene, CELL / 2 + k * (CELL + 10), y + CELL / 2, {
         size: CELL,
         label,
-        tooltip: () => (item ? withUpgrade({ title: item.name, rows: itemRows(item).map((r) => [r.label, r.value, r.color] as [string, string, string?]) }, item) : null),
+        tooltip: () => item ? withUpgrade({
+          title: item.name,
+          rows: itemRows(item, settings).map((r) => [r.label, r.value, r.color] as [string, string, string?]),
+          note: settings && itemDescription(item),
+        }, item) : null,
         onClick: () => {
           pick = item ? { kind: 'slot', slot: k } : null;
           render();
@@ -80,20 +91,20 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
       if (item) s.setContent(createItemIcon(scene, item, CELL - 22)).setItemGems(item);
       if (pick?.kind === 'slot' && pick.slot === k) s.setSelected(true);
       body.add(s);
+      if (sl.type === 'Hand') hands.push({ cell: s, ref: k, item });
     });
     y += CELL + 18;
 
     // ячейки рюкзака
     body.add(text(scene, 0, y, `РЮКЗАК · ${cells.filter(Boolean).length}/${cells.length}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     y += 20;
-    const bagCells: Slot[] = [];
     // на арене из рюкзака можно выбросить (крестик на ячейке) — освободить место под лут
-    const canDiscard = store.state.arenaRun?.charUid === charUid;
     const crosses: Phaser.GameObjects.GameObject[] = [];
-    cells.forEach((e, k) => {
-      const item = e && hasItem(e.itemId) ? itemOf(e) : null;
-      const cx = CELL / 2 + (k % perRow) * (CELL + 10);
-      const cy = y + CELL / 2 + Math.floor(k / perRow) * (CELL + 10);
+    const bagItems = cells.map((e) => e && hasItem(e.itemId) ? itemOf(e) : null);
+    const bagCells = bagItems.map((item, k) => {
+      const e = cells[k];
+      const cx = CELL / 2 + Math.round((k % COLUMNS) * columnStep);
+      const cy = y + CELL / 2 + Math.floor(k / COLUMNS) * ROW_STEP;
       const s = new Slot(scene, cx, cy, {
         size: CELL,
         tooltip: () => item ? withUpgrade({ title: item.name, rows: itemRows(item).map((r) => [r.label, r.value, r.color] as [string, string, string?]) }, item) : null,
@@ -105,21 +116,19 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
       if (item) s.setContent(createItemIcon(scene, item, CELL - 22), e!.count).setItemGems(item);
       if (pick?.kind === 'bag' && pick.cell === k) s.setSelected(true);
       body.add(s);
-      bagCells.push(s);
-      if (item && canDiscard) {
+      if (item && onArena) {
         crosses.push(crossButton(scene, cx + CELL / 2 - 7, cy - CELL / 2 + 7, () => confirmDiscard(scene, `${item.name}${e!.count > 1 ? ` ×${e!.count}` : ''}`, () => {
           pick = null;
           store.act('discardFromBag', charUid, k);
         }), 'Выбросить', 8));
       }
+      return s;
     });
     body.add(crosses);
-    // перетаскивание между ячейками рюкзака
-    enableSlotDrag(scene, bagCells, cells.map((e) => (e && hasItem(e.itemId) ? getItem(e.itemId) : null)), CELL - 22, (from, to) => {
+    enableRucksackDrag(scene, store, charUid, hands, bagCells.map((cell, i) => ({ cell, item: bagItems[i] })), CELL - 22, () => {
       pick = null;
-      store.act('moveInBag', charUid, from, to);
     });
-    if (cells.length) y += Math.ceil(cells.length / perRow) * (CELL + 10) + 4;
+    if (cells.length) y += Math.ceil(cells.length / COLUMNS) * ROW_STEP + 4;
 
     body.add(dottedLine(scene, 0, y, w));
     y += 12;
@@ -157,7 +166,7 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
         act(free ? 'Убрать в рюкзак' : 'Рюкзак полон', 100, () => store.act('stowToBag', charUid, slot), free);
       }
     } else {
-      body.add(text(scene, 0, y + 6, `Клик по зелью — выпить. Клик по оружию — взять в руку; перетащи — переложить в другую ячейку.\nВыбери надетое — убрать в рюкзак.${canDiscard ? ' Крестик — выбросить.' : ''}`, { size: 13, color: COLOR.inkQuiet }));
+      body.add(text(scene, 0, y + 6, `Перетащи оружие из рюкзака в руку или обратно. Клик по предмету — действия.\nКлик по зелью — выпить.${onArena ? ' Крестик — выбросить.' : ''}`, { size: 13, color: COLOR.inkQuiet }));
     }
 
     // разбитые кубы
@@ -184,7 +193,7 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
 }
 
 /** Подтверждение: выброшенное из рюкзака пропадает насовсем. */
-function confirmDiscard(scene: Phaser.Scene, name: string, onYes: () => void) {
+export function confirmDiscard(scene: Phaser.Scene, name: string, onYes: () => void) {
   const m = new Modal(scene, { title: 'Выбросить?', width: 460, height: 240 });
   const w = m.card.innerW;
   m.card.content.add(text(scene, w / 2, 20, `«${name}» пропадёт насовсем.`, { size: 16, align: 'center', wrap: w }).setOrigin(0.5, 0));

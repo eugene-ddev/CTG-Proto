@@ -4,10 +4,10 @@ import { STATS, type Stat } from '../data/types';
 import { STAT_LABEL } from '../data/labels';
 import { emptyCounts, totalCount, type StatCounts } from '../core/stats';
 import { Button } from './Button';
-import { panel } from './Panel';
 import { statCube } from './StatCube';
 import { text } from './text';
 import { COLOR, STAT_COLOR, WOOD_COLOR, WOOD_STAT_COLOR, usesWoodTheme } from './theme';
+import { uiIcon } from './UiIcon';
 
 export interface StatAllocatorOpts {
   /** Сколько кубов распределить — число блоков чертежа. */
@@ -62,7 +62,7 @@ export class StatAllocator extends Phaser.GameObjects.Container {
       pick.on('pointerup', () => !isDragRelease(this.scene) && this.setBrush(this.brush === s ? null : s));
       const sw = statCube(scene, 9, ry + 13, 16, s);
       const label = text(scene, 22, ry + 13, STAT_LABEL[s], { size: 12 }).setOrigin(0, 0.5);
-      const minus = this.stepButton(this.trackX - 21, ry + 13, '−', () => this.set(s, this.counts[s] - 1));
+      const minus = this.stepButton(this.trackX - 21, ry + 13, 'minus', () => this.set(s, this.counts[s] - 1));
       const track = scene.add.graphics();
       track.fillStyle(0x4a2f20).fillRoundedRect(this.trackX - 7, ry + 7, this.trackW + 14, 12, 6);
       track.lineStyle(1, 0x9c6c3d).strokeRoundedRect(this.trackX - 7, ry + 7, this.trackW + 14, 12, 6);
@@ -79,10 +79,9 @@ export class StatAllocator extends Phaser.GameObjects.Container {
       };
       hit.on('pointerdown', fromPointer);
       hit.on('drag', (p: Phaser.Input.Pointer) => fromPointer(p));
-      const plus = this.stepButton(this.trackX + this.trackW + 20, ry + 13, '+', () => this.set(s, this.counts[s] + 1));
-      const counter = panel(scene, w - 26, ry + 3, 30, 20, 'insetLight');
+      const plus = this.stepButton(this.trackX + this.trackW + 20, ry + 13, 'plus', () => this.set(s, this.counts[s] + 1));
       const value = text(scene, w - 11, ry + 13, '0', { size: 13, weight: 700 }).setOrigin(0.5);
-      this.add([bg, pick, sw, label, track, fill, knob, hit, minus, plus, counter, value]);
+      this.add([bg, pick, sw, label, track, fill, knob, hit, minus, plus, value]);
       this.rows.set(s, { bg, fill, knob, value, minus, plus });
     });
     this.setSize(w, 22 + STATS.length * ROW_H);
@@ -145,7 +144,8 @@ export class StatAllocator extends Phaser.GameObjects.Container {
     }
   }
 
-  private stepButton(x: number, y: number, label: string, onClick: () => void) {
-    return new Button(this.scene, x, y, label, { variant: 'beige', width: 27, height: 26, size: 17, onClick });
+  private stepButton(x: number, y: number, name: 'plus' | 'minus', onClick: () => void) {
+    const icon = uiIcon(this.scene, name, 'dark', 12);
+    return new Button(this.scene, x, y, '', { variant: 'beige', width: 27, height: 26, icon, onClick });
   }
 }

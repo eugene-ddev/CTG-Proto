@@ -4,7 +4,7 @@ import { canAutoCraft, completeCraft, craftCost, craftFailure, disassembleItem, 
 import { addItem } from '../state';
 import { createInitialState } from '../state';
 import type { Stat } from '../../data/types';
-import { CUBE_ID, addCubes as addCubesH, cubeCount, type PlayerState as PS } from '../state';
+import { CUBE_ID, PARCHMENT_ID, addCubes as addCubesH, cubeCount, itemCount, type PlayerState as PS } from '../state';
 /** Состояние с ровно n кубов в инвентаре. */
 const withCubes = (st: PS, n: number): PS => addCubesH({ ...st, inventory: st.inventory.filter((e) => e.itemId !== CUBE_ID) }, n);
 const allStr = (n: number): Stat[] => Array.from({ length: n }, () => 'Strength');
@@ -114,13 +114,16 @@ describe('закрытые чертежи', () => {
   it('с начала открыты только варан и меч', () => {
     expect(start().unlockedBlueprints).toEqual(['bp-waran', 'bp-sword']);
     expect(completeCraft(start(), getBlueprint('bp-axe'), { manual: true, maxStack })).toBeNull();
-    expect(unlockBlueprint(addItem(start(), 'parchment', 1, 20), 'bp-potion-flask')).toBeNull();
+    expect(unlockBlueprint(start(), 'bp-potion-flask')).toBeNull();
   });
-  it('чертёж открывается чистым пергаментом', () => {
-    expect(unlockBlueprint(start(), 'bp-axe')).toBeNull();
-    const opened = unlockBlueprint(addItem(start(), 'parchment', 1, 20), 'bp-axe')!;
+  it('два стартовых пергамента открывают два чертежа', () => {
+    const opened = unlockBlueprint(start(), 'bp-axe')!;
     expect(opened.unlockedBlueprints).toContain('bp-axe');
-    expect(opened.inventory.some((e) => e.itemId === 'parchment')).toBe(false);
+    expect(itemCount(opened, PARCHMENT_ID)).toBe(1);
     expect(completeCraft(opened, getBlueprint('bp-axe'), { manual: true, maxStack })).not.toBeNull();
+    const second = unlockBlueprint(opened, 'bp-dagger')!;
+    expect(second.unlockedBlueprints).toContain('bp-dagger');
+    expect(itemCount(second, PARCHMENT_ID)).toBe(0);
+    expect(unlockBlueprint(second, 'bp-hammer')).toBeNull();
   });
 });

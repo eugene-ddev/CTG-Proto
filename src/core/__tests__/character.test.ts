@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { COMBAT, START, BLUEPRINTS, getBlueprint } from '../../data/catalog';
-import { itemSummary } from '../../data/labels';
+import { START, BLUEPRINTS, getBlueprint } from '../../data/catalog';
+import { itemSummary, weaponPerkText } from '../../data/labels';
 import type { CharacterBlueprint, Stat } from '../../data/types';
 import {
   armorAbsorb, characterRefund, characterStats, critChance, damageCondition, damageScaling,
@@ -18,7 +18,7 @@ const stats38 = (): Stat[] => [...Array(13).fill('Strength'), ...Array(13).fill(
 function withLobster(): PlayerState {
   let s = createInitialState({ ...START, unlockAllBlueprints: true }, BLUEPRINTS.map((b) => b.id), maxStack);
   s = completeCraft(s, lobster, { manual: true, maxStack, blockStats: stats38() })!.state;
-  for (const id of ['rustySword', 'rustyAxe', 'magicShieldArtifact']) s = addItem(s, id, 1, 1);
+  for (const id of ['rustySword', 'rustyAxe', 'reflectionArtifact']) s = addItem(s, id, 1, 1);
   return s;
 }
 const inv = (s: PlayerState, itemId: string) => s.inventory.find((e) => e.itemId === itemId)!.uid;
@@ -70,18 +70,21 @@ describe('формулы из доки', () => {
     if (axe.kind !== 'weapon') throw new Error();
     expect(slotDamage(axe, hurt).damage).toBeLessThan(slotDamage(axe, full).damage);
   });
-  it('урон и число ударов на экранах учитывают свойство уровня: кинжал ур. 2 бьёт трижды и слабее за удар', () => {
+  it.each([
+    [1, 3, 19],
+    [2, 4, 15],
+    [3, 4, 16],
+  ])('экраны показывают кинжал ур. %i с %i уколами по %i', (level, hits, damage) => {
     const st = characterStats(lobster, stats38());
     const base = getItem('rustyDagger');
     if (base.kind !== 'weapon') throw new Error();
-    const perk = COMBAT.weaponLevels.perks.rustyDagger[0];
-    const l1 = slotDamage(base, st);
-    const l2 = slotDamage({ ...base, itemLevel: 2 }, st);
-    expect(l1.hits).toBe(base.ability.hits ?? 1);
-    expect(l2.hits).toBe(perk.hits);
-    expect(l2.damage).toBeCloseTo(l1.damage * perk.damageMultiplier!, 6);
-    expect(l2.perTurn).toBeCloseTo((l2.damage * l2.hits) / Math.max(1, base.ability.cooldown), 6);
-    expect(itemSummary({ ...base, itemLevel: 2 })).toContain(`×${perk.hits}`);
+    const weapon = { ...base, itemLevel: level };
+    const stats = slotDamage(weapon, st);
+    expect(stats.hits).toBe(hits);
+    expect(stats.damage).toBeCloseTo(damage * stats.scaling, 8);
+    expect(stats.perTurn).toBeCloseTo(damage * stats.scaling * hits, 8);
+    expect(itemSummary(weapon)).toContain(`урон ${damage} ×${hits}`);
+    if (level > 1) expect(weaponPerkText(base.id, 'precise', level)).toContain(`базовый урон удара ${damage}`);
   });
 });
 
@@ -89,7 +92,7 @@ describe('персонаж', () => {
   it('слоты принимают только свой тип; рюкзак — не предмет снаряжения', () => {
     expect(slotAccepts(lobster, 0, getItem('rustySword'))).toBe(true);
     expect(slotAccepts(lobster, 2, getItem('rustySword'))).toBe(false);
-    expect(slotAccepts(lobster, 2, getItem('magicShieldArtifact'))).toBe(true);
+    expect(slotAccepts(lobster, 2, getItem('reflectionArtifact'))).toBe(true);
     expect(slotAccepts(lobster, 'rucksack', getItem('rucksack'))).toBe(false);
     expect(slotAccepts(lobster, 'rucksack', getItem('pouch'))).toBe(false);
   });

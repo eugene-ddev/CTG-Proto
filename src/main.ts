@@ -13,6 +13,7 @@ import { OpponentScene } from './scenes/OpponentScene';
 import { RivalsScene } from './scenes/RivalsScene';
 import { LeaderboardScene } from './scenes/LeaderboardScene';
 import { BattleScene } from './scenes/BattleScene';
+import { SCENE } from './scenes/keys';
 import { UiKitScene } from './scenes/UiKitScene';
 import { DebugScene } from './scenes/DebugScene';
 import { ModelsScene } from './scenes/ModelsScene';
@@ -26,8 +27,9 @@ const game = new Phaser.Game({
   width: GAME_W,
   height: GAME_H,
   backgroundColor: WOOD.deep,
+  input: { activePointers: 2 },
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [BootScene, LoginScene, MainMenuScene, InventoryScene, BlueprintsScene, CraftScene, CharactersScene, OpponentScene, RivalsScene, LeaderboardScene, BattleScene, UiKitScene, ModelsScene, DebugScene], // Debug последней — рисуется поверх
+  scene: [BootScene, LoginScene, MainMenuScene, InventoryScene, BlueprintsScene, CraftScene, CharactersScene, OpponentScene, RivalsScene, LeaderboardScene, BattleScene, new BattleScene(SCENE.battleTest), UiKitScene, ModelsScene, DebugScene], // Debug последней — рисуется поверх
 });
 
 setupViewport(game);

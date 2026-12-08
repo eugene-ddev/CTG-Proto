@@ -2,7 +2,7 @@
 // (Assets/_CTG/Animations/Equipment/*.anim и Character/*.anim, кость Root).
 // Время ключей — доля длительности клипа 0..1. Между ключами — плавная интерполяция по компонентам,
 // как у эйлеровых кривых Unity.
-import type { BlockGeometry, Vec3 } from '../data/types';
+import type { ArtifactEffect, BlockGeometry, EffectId, Vec3 } from '../data/types';
 import { eulerMatrix, mmul, mul, type Mat3, type PlacedBlock } from './iso';
 
 /** Повороты модели: перёд (+Z) смотрит вправо-вниз / влево-вниз по диагонали — бойцы вполоборота друг к другу. */
@@ -99,17 +99,40 @@ export function sampleOffset(keys: Array<[number, Vec3]>, t: number): Vec3 {
 /** Масштаб слота по умолчанию (в чертежах клиента scale 0.8). */
 export const SLOT_SCALE = 0.8;
 
+export const ARTIFACT_GLOW: Record<ArtifactEffect['kind'], number> = {
+  shield: 0x69d9ff, damageBoost: 0xffbc4b, lifesteal: 0x62f4b4, reflect: 0xb5acff, inflict: 0xffffff,
+};
+
+export type ArtifactBlockGlow = 'shield' | 'reflect' | 'both';
+
+export const REFLECTION_SWEEP_MS = 1200;
+
+export const ARTIFACT_BLOCK_GLOW: Record<ArtifactBlockGlow, { edge: number; highlight: number }> = {
+  shield: { edge: ARTIFACT_GLOW.shield, highlight: 0xc6f3ff },
+  reflect: { edge: ARTIFACT_GLOW.reflect, highlight: 0xe7d5ff },
+  both: { edge: ARTIFACT_GLOW.shield, highlight: ARTIFACT_GLOW.reflect },
+};
+
+export const EFFECT_TINT: Record<EffectId, number> = { burn: 0xff7a1a, poison: 0x62f03c, freeze: 0x7fd4ff, shield: 0x7fb8ff };
+
+export const battleArtifactScale = (active: boolean, bump: number) => active ? 1.35 + 0.22 * bump : 1;
+
 /** Артефакты стоят ровно (без наклона оружия), только чуть покачиваются вверх-вниз. */
 export const artifactPose = (bob: number): Pose => ({ rot: [0, 0, 0], pos: [0, bob, 0] });
+
+export function idleItemPose(artifact: boolean, slot: number, elapsed?: number): Pose {
+  const phase = elapsed === undefined ? 0 : (((elapsed / IDLE_PERIOD_MS + slot * 0.21) % 1) + 1) % 1;
+  return artifact ? artifactPose(0.15 * Math.sin(phase * Math.PI * 2)) : samplePose(IDLE_KEYS, phase);
+}
 
 /**
  * Блоки предмета в пространстве персонажа: слот (позиция, масштаб из чертежа, зеркало для левой руки)
  * ∘ поза Root ∘ модель предмета (масштаб корня префаба). extra — подъём и увеличение (срабатывание артефакта).
  */
-export function placeItem(
-  blocks: BlockGeometry[], slotPos: Vec3, leftHand: boolean, pose: Pose,
+export function itemTransform(
+  slotPos: Vec3, leftHand: boolean, pose: Pose,
   scales: { slot?: number; model?: number } = {}, extra: { scale?: number; lift?: number } = {},
-): PlacedBlock[] {
+) {
   const k = (scales.slot ?? SLOT_SCALE) * (extra.scale ?? 1);
   const s: Mat3 = [[leftHand ? -k : k, 0, 0], [0, k, 0], [0, 0, k]];
   const mk = scales.model ?? 1;
@@ -117,5 +140,13 @@ export function placeItem(
   const m = mmul(s, r);
   const off = mul(s, pose.pos);
   const t: Vec3 = [slotPos[0] + off[0], slotPos[1] + off[1] + (extra.lift ?? 0), slotPos[2] + off[2]];
-  return blocks.map((b) => ({ ...b, xf: { m, t } }));
+  return { m, t };
+}
+
+export function placeItem(
+  blocks: BlockGeometry[], slotPos: Vec3, leftHand: boolean, pose: Pose,
+  scales?: { slot?: number; model?: number }, extra?: { scale?: number; lift?: number },
+): PlacedBlock[] {
+  const xf = itemTransform(slotPos, leftHand, pose, scales, extra);
+  return blocks.map((b) => ({ ...b, xf }));
 }

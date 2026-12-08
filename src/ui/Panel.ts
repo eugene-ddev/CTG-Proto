@@ -1,16 +1,19 @@
 import Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
+import { panelHeading } from './PanelHeading';
 import { TEX } from './textures';
 import { text } from './text';
 import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
-import { WOOD_TEX, woodCard } from './woodTextures';
+import { uiIcon } from './UiIcon';
+import { WOOD_FRAME_BORDER, WOOD_TEX, resizeWoodSlice, woodCard } from './woodTextures';
 
-export type PanelVariant = 'beige' | 'light' | 'brown' | 'insetBeige' | 'insetLight' | 'insetBrown' | 'leather';
+export type PanelVariant = 'beige' | 'light' | 'brown' | 'framedParchment' | 'insetBeige' | 'insetLight' | 'insetBrown' | 'leather';
 
 const KEY: Record<PanelVariant, string> = {
   beige: TEX.panelBeige,
   light: TEX.panelLight,
   brown: TEX.panelBrown,
+  framedParchment: TEX.panelBeige,
   insetBeige: TEX.insetBeige,
   insetLight: TEX.insetLight,
   insetBrown: TEX.insetBrown,
@@ -21,26 +24,47 @@ const WOOD_KEY: Record<PanelVariant, string> = {
   beige: WOOD_TEX.parchment,
   light: WOOD_TEX.parchment,
   brown: WOOD_TEX.frame,
+  framedParchment: WOOD_TEX.framedParchment,
   insetBeige: WOOD_TEX.recess,
   insetLight: WOOD_TEX.recess,
   insetBrown: WOOD_TEX.frame,
   leather: WOOD_TEX.leather,
 };
 
-/** Растягиваемая панель, левый верхний угол в (x, y). */
+/** Панель с повторяющейся серединой и краями, левый верхний угол в (x, y). */
 export function panel(scene: Phaser.Scene, x: number, y: number, w: number, h: number, variant: PanelVariant = 'beige') {
   const key = (usesWoodTheme(scene) ? WOOD_KEY : KEY)[variant];
-  return scene.add.nineslice(x, y, key, undefined, w, h, 12, 12, 12, 12).setOrigin(0, 0);
+  if (key === WOOD_TEX.frame || key === WOOD_TEX.framedParchment) {
+    const edge = WOOD_FRAME_BORDER;
+    const edges = [edge, edge, edge, edge] as const;
+    return resizeWoodSlice(scene.add.nineslice(x, y, key, undefined, w, h, ...edges, true, true).setOrigin(0), w, h, edges, 1);
+  }
+  return scene.add.nineslice(x, y, key, undefined, w, h, 12, 12, 12, 12, true, true).setOrigin(0, 0);
 }
 
 export interface CardOpts {
   title?: string;
+  padding?: number;
   /** framed — коричневая рамка + светлый пергамент внутри (карточки «Билд оппонента»). */
-  variant?: 'framed' | 'beige' | 'light';
+  variant?: 'framed' | 'framedParchment' | 'beige' | 'light';
   /** Подпись справа от заголовка, как «7 СЛОТОВ» или «КУБ · 48». */
   aside?: string;
+  /** Пояснение, доступное через кнопку информации рядом с заголовком. */
+  info?: string;
   /** Кнопка «назад» слева от заголовка (стрелка и разделитель). */
   onBack?: () => void;
+}
+
+export const FRAMED_CARD_PADDING = 44;
+
+/** Невидимая поверхность, ограничивающая клики областью панели. */
+export function panelHitArea(scene: Phaser.Scene, width: number, height: number) {
+  return scene.add.zone(0, 0, width, height).setOrigin(0).setInteractive();
+}
+
+export function debugPanel(scene: Phaser.Scene, x: number, y: number, width: number, height: number) {
+  const bg = scene.add.rectangle(0, 0, width, height, 0x101114, 0.92).setOrigin(0).setStrokeStyle(1, 0x5a5a5e).setInteractive();
+  return scene.add.container(x, y, [bg]);
 }
 
 /**
@@ -57,10 +81,9 @@ export class Card extends Phaser.GameObjects.Container {
     super(scene, x, y);
     const variant = opts.variant ?? 'framed';
     const wood = usesWoodTheme(scene);
-    let pad = 18;
+    const pad = opts.padding ?? (variant === 'framed' ? FRAMED_CARD_PADDING : 18);
     if (variant === 'framed' && wood) {
       this.add(woodCard(scene, w, h));
-      pad = 26;
     } else if (variant === 'framed') {
       this.add(panel(scene, 0, 0, w, h, 'brown'));
       // подложка цвета светлой панели: на части видеокарт между двумя треугольниками середины 9-slice остаётся
@@ -68,7 +91,6 @@ export class Card extends Phaser.GameObjects.Container {
       // Подложка меньше панели и смещена, чтобы её собственная диагональ не совпала с диагональю панели.
       this.add(scene.add.rectangle(30, 30, Math.max(1, w - 70), Math.max(1, h - 90), 0xece3ce).setOrigin(0));
       this.add(panel(scene, 8, 8, w - 16, h - 16, 'light'));
-      pad = 26;
     } else {
       this.add(panel(scene, 0, 0, w, h, variant));
     }
@@ -79,25 +101,20 @@ export class Card extends Phaser.GameObjects.Container {
       if (opts.onBack) {
         const back = opts.onBack;
         // большая стрелка назад, за ней вертикальный разделитель, потом заголовок
-        const arrow = scene.add.image(pad + 14, pad + 11, TEX.arrowBackBrown).setScale(1.25).setInteractive({ useHandCursor: true });
-        arrow.on('pointerover', () => arrow.setTint(0xffd9a0)).on('pointerout', () => arrow.clearTint()).on('pointerup', () => !isDragRelease(scene) && back());
+        const arrow = uiIcon(scene, 'left', 'dark', 28).setPosition(pad + 14, pad + 11).setInteractive({ useHandCursor: true });
+        arrow.on('pointerover', () => arrow.setAlpha(0.8)).on('pointerout', () => arrow.setAlpha(1)).on('pointerup', () => !isDragRelease(scene) && back());
         const sep = scene.add.rectangle(pad + 36, pad + 11, 2, 24, 0x6b4a2a, 0.55);
         this.add([arrow, sep]);
         tx = pad + 48;
       }
-      const t = text(scene, opts.aside || (wood && opts.onBack) ? tx : w / 2, pad - 4, opts.title.toUpperCase(), {
-        kind: wood ? 'body' : 'display',
-        size: wood ? 21 : 24,
-        weight: wood ? 700 : undefined,
-      });
-      if (!opts.aside) t.setOrigin(0.5, 0);
-      // со стрелкой назад — заголовок по центру стрелки по вертикали
-      if (opts.onBack) t.setOrigin(0, 0.5).setY(pad + 11);
-      this.add(t);
       if (opts.aside) {
         this.asideText = text(scene, w - pad, pad + 2, opts.aside.toUpperCase(), { size: 13, color: (wood ? WOOD_COLOR : COLOR).inkQuiet, letterSpacing: 1 }).setOrigin(1, 0);
         this.add(this.asideText);
       }
+      const align = opts.onBack || opts.aside ? 'left' : 'center';
+      this.add(panelHeading(scene, align === 'left' ? tx : w / 2, pad + 11, opts.title, {
+        align, width: w - pad - tx - (this.asideText ? this.asideText.width + 12 : 0), info: opts.info,
+      }));
       top += 34;
       this.add(dottedLine(scene, pad, top, w - pad));
       top += 12;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { OPPONENTS, getBlueprint, getItem } from '../../data/catalog';
+import { ARTIFACT_ITEMS } from '../../data/artifacts';
+import { OPPONENTS, equipmentAbility, getBlueprint, getItem } from '../../data/catalog';
 import type { CharacterBlueprint, EquipmentItem } from '../../data/types';
 import { characterStats } from '../character';
 import { blueprintsOfCategory, distributeCubes, gemSlotsAt, generateOpponent, mainStats, playerWeaponLevel } from '../opponent';
@@ -45,39 +46,51 @@ describe('генерация ботов', () => {
     }
   });
 
-  it('артефакт с маной (allowMana: true) — только с кубами Интеллекта; без артефакта Интеллекта нет', () => {
+  it('боты получают до двух разных артефактов, настройки и ману на каждую активацию', () => {
     let withArt = 0;
+    const seen = new Set<string>();
     for (let seed = 1; seed < 300; seed++) {
-      const o = generateOpponent(seed, { level: 5, cfg: { ...OPPONENTS, allowMana: true } });
-      const mana = Math.max(0, ...o.equipment.map((e) => e?.ability.manaCost ?? 0));
+      const o = generateOpponent(seed, { level: 5 });
+      const arts = o.equipment.filter((e) => e?.kind === 'artifact');
+      expect(arts.length).toBeLessThanOrEqual(OPPONENTS.maxArtifacts);
+      expect(new Set(arts.map((item) => item?.id)).size).toBe(arts.length);
+      const mana = o.equipment.reduce((sum, item, slot) => sum + (item?.kind === 'artifact' ? equipmentAbility(item, o.artifactSettings?.[slot]?.trigger).manaCost : 0), 0);
       const bp = getBlueprint(o.blueprintId) as CharacterBlueprint;
       const st = characterStats(bp, o.blockStats);
       if (mana > 0) {
         withArt++;
-        expect(st.maxMana).toBeGreaterThanOrEqual(mana * OPPONENTS.manaCastsReserve);
+        expect(st.maxMana).toBeGreaterThanOrEqual(mana);
+        expect(count(o, 'Intelligence')).toBeGreaterThan(0);
+        const triggers: Array<string | undefined> = [];
+        o.equipment.forEach((item, slot) => {
+          if (item?.kind !== 'artifact') return;
+          seen.add(item.id);
+          const settings = o.artifactSettings?.[slot];
+          triggers.push(settings?.trigger);
+          expect(o.blockStats).toContain(settings?.stat);
+        });
+        expect(triggers).toEqual(arts.length === 2 ? ['first', 'half'] : ['first']);
       } else expect(count(o, 'Intelligence')).toBe(0);
       // все требования предметов выполнены
       for (const e of o.equipment) if (e) expect(st.base[e.scalingStat]).toBeGreaterThanOrEqual(e.minStatRequired);
     }
     expect(withArt).toBeGreaterThan(0);
+    expect(seen.size).toBe(ARTIFACT_ITEMS.length);
   });
 
-  it('рюкзак: содержимое влезает, только запасное оружие главной статы; зелий в луте нет', () => {
-    let bags = 0;
+  it('рюкзак встроен; внутри может быть запасное оружие главной статы', () => {
+    let stockedBags = 0;
     for (let seed = 1; seed < 200; seed++) {
       const o = generateOpponent(seed, { level: 5 });
-      if (!o.rucksack) {
-        expect(o.bag).toEqual([]);
-        continue;
-      }
-      bags++;
-      const cap = getItem(o.rucksack);
-      expect(cap.kind).toBe('bag');
-      expect(o.bag.length).toBeLessThanOrEqual(cap.kind === 'bag' ? cap.capacity : 0);
+      expect(o.rucksack).toBe('rucksack');
+      expect(o.bag.length).toBeLessThanOrEqual(6);
+      if (o.bag.length) stockedBags++;
       const main = o.equipment.find((e) => e?.kind === 'weapon')!.scalingStat;
       for (const e of o.bag) expect(getItem(e.itemId)).toMatchObject({ kind: 'weapon', scalingStat: main });
     }
-    expect(bags).toBeGreaterThan(0);
+    expect(stockedBags).toBeGreaterThan(0);
+    const o = generateOpponent(1, { cfg: { ...OPPONENTS, rucksackChance: 0 } });
+    expect(o).toMatchObject({ rucksack: 'rucksack', bag: [] });
   });
 
   it('ячейки камней у бота: 0…(уровень−1), не больше 3; уровень игрока — лучшее оружие в руках', () => {
@@ -110,11 +123,11 @@ describe('генерация ботов', () => {
   });
 });
 
-describe('боты без маны (0.0.69)', () => {
+describe('боты для старых серий', () => {
   it('allowMana: false — ни артефактов с маной, ни кубов Интеллекта', () => {
-    expect(OPPONENTS.allowMana).toBe(false);
+    const cfg = { ...OPPONENTS, allowMana: false };
     for (let seed = 1; seed <= 200; seed++) {
-      const o = generateOpponent(seed);
+      const o = generateOpponent(seed, { cfg });
       expect(o.equipment.some((e) => e && e.ability.manaCost > 0)).toBe(false);
       expect(o.blockStats.includes('Intelligence')).toBe(false);
     }

@@ -1,5 +1,6 @@
-import { COMBAT } from '../data/catalog';
-import { PATTERN_LABEL, patternDescription, weaponPerkText } from '../data/labels';
+import { COMBAT, equipmentAbility } from '../data/catalog';
+import { MAX_ARTIFACT_LEVEL } from '../data/artifacts';
+import { artifactUpgradeText, weaponPerkText } from '../data/labels';
 import type { Item } from '../data/types';
 import { perkOf } from '../core/battle';
 import type { TooltipContent } from './Tooltip';
@@ -9,13 +10,25 @@ import type { TooltipContent } from './Tooltip';
  * взятые уровни тёмные, ещё не взятые бледнее (как блок «Прокачка» в карточке предмета).
  */
 export function upgradeTip(item: Item | null | undefined): TooltipContent | undefined {
-  if (!item || item.kind !== 'weapon') return undefined;
+  if (!item) return undefined;
+  if (item.kind === 'artifact' && item.artifact) {
+    const artifact = item.artifact;
+    const levels = Array.from({ length: MAX_ARTIFACT_LEVEL }, (_, i) => ({
+      label: `Уровень ${i + 1}`, desc: artifactUpgradeText(artifact, i + 1), on: i < item.itemLevel,
+      icon: { ...item, itemLevel: i + 1 },
+    }));
+    return { title: `${item.name} · прокачка`, levels };
+  }
+  if (item.kind !== 'weapon') return undefined;
   const { max } = COMBAT.weaponLevels;
   const pattern = item.pattern ?? 'carry';
   const cur = Math.min(item.itemLevel, max);
   const levels: NonNullable<TooltipContent['levels']> = [];
+  const hasStaminaUpgrade = COMBAT.weaponLevels.perks[item.id]?.some((perk) => perk.staminaCost !== undefined);
   for (let lvl = 1; lvl <= max; lvl++) {
-    const desc = lvl === 1 ? `${PATTERN_LABEL[pattern]}: ${patternDescription(pattern)}` : weaponPerkText(item.id, pattern, lvl);
+    const atLevel = { ...item, itemLevel: lvl };
+    const cost = hasStaminaUpgrade ? ` · расход выносливости ${equipmentAbility(atLevel).staminaCost}` : '';
+    const desc = weaponPerkText(item.id, pattern, lvl) + cost;
     levels.push({ label: `Уровень ${lvl}`, desc: desc.charAt(0).toUpperCase() + desc.slice(1), on: lvl <= cur, pattern, perk: perkOf({ id: item.id, itemLevel: lvl }) });
   }
   return { title: `${item.name} · прокачка`, levels };
@@ -26,8 +39,8 @@ export function strikeOf(item: Item): TooltipContent['strike'] | undefined {
   if (item.kind !== 'weapon') return undefined;
   const pattern = item.pattern ?? 'carry';
   const lvl = Math.min(item.itemLevel, COMBAT.weaponLevels.max);
-  const base = `${patternDescription(pattern).charAt(0).toUpperCase()}${patternDescription(pattern).slice(1)}.`;
-  return { pattern, perk: perkOf(item), desc: lvl >= 2 ? `${base} Ур. ${lvl}: ${weaponPerkText(item.id, pattern, lvl)}.` : base };
+  const desc = weaponPerkText(item.id, pattern, lvl);
+  return { pattern, perk: perkOf(item), desc: `${desc.charAt(0).toUpperCase()}${desc.slice(1)}.` };
 }
 
 /**

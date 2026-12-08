@@ -3,6 +3,10 @@ import { COLOR, GAME_W, GAME_H, usesWoodTheme } from './theme';
 import { WOOD_TEX } from './woodTextures';
 
 /** Тёмный пол-сетка арены в перспективе, как фон экранов Unity-клиента. */
+export function solidBackground(scene: Phaser.Scene, color: number) {
+  return scene.add.rectangle(0, 0, GAME_W, GAME_H, color).setOrigin(0).setDepth(-100);
+}
+
 export function drawArenaBackground(scene: Phaser.Scene, wood = usesWoodTheme(scene)) {
   if (wood) {
     scene.add.image(0, 0, WOOD_TEX.table).setOrigin(0).setDisplaySize(GAME_W, GAME_H).setDepth(-100);

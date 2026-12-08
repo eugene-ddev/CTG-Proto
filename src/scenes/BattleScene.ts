@@ -1,3 +1,9 @@
+import { editBattleTestFighter } from '../ui/BattleTestFighterEditor';
+import { EFFECT_STATUS, STUN_STATUS, battleCooldown, battleSlotDivider, battleTurnMarker, drawBattleStatus, drawBattleTargets, fighterHud, type StatusIcon } from '../ui/BattleHud';
+import { announceDisabledStat, battleFloat, burst, damageNumber, healNumber, splash } from '../ui/BattleEffects';
+import { battleMenuButton } from '../ui/IconControls';
+import { battleLog, battlePause } from '../ui/BattleDialogs';
+import { PVP_LOSS_WARNING } from '../ui/PvpDialogs';
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { createRunBattle, resolveFight, type FightInputs } from '../core/fight';
@@ -5,11 +11,11 @@ import { lossRule, type RivalInfo } from '../core/arena';
 import { SCENE, type BattleSceneData, type CharactersSceneData, type OpponentSceneData } from './keys';
 import { COMBAT, EFFECTS, getBlueprint, getItem, hasItem, itemModel, weaponStrike } from '../data/catalog';
 import { skinColorOf, skinPatternOf } from '../data/skins';
-import { FACE_LEFT, FACE_RIGHT, attackStyleOf, type AttackStyle } from '../render/anim';
-import { PATTERN_LABEL, STAT_LABEL_GEN, STAT_SHORT, disabledEffect, effectParts, patternDescription, statDisabledTitle, turns, weaponPerkText } from '../data/labels';
-import type { EffectId, Stat, WeaponPattern } from '../data/types';
-import { THRESHOLDS, canUseArtifact, critOf, dodgeOf, patternOf, perkOf, slotDamageValue, step, useArtifact, type BattleEvent, type BattleState, type Fighter, type Side } from '../core/battle';
-import { SERIES_LENGTH, seriesRetries, retriesLeft, surrenderRun, type FightOutcome, type LootEntry, type SeriesReward } from '../core/arena';
+import { ARTIFACT_GLOW, EFFECT_TINT, FACE_LEFT, FACE_RIGHT, attackStyleOf, type ArtifactBlockGlow, type AttackStyle } from '../render/anim';
+import { PATTERN_LABEL, STAT_LABEL, STAT_LABEL_GEN, STAT_SHORT, disabledEffect, effectParts, patternDescription, statDisabledTitle, turns, weaponPerkText } from '../data/labels';
+import type { ArtifactEffect, EffectId, Stat, Vec3, WeaponPattern } from '../data/types';
+import { FIST, THRESHOLDS, createBattle, critOf, dodgeOf, patternOf, perkOf, slotDamageValue, step, type BattleEvent, type BattleState, type Fighter, type Side } from '../core/battle';
+import { seriesLength, seriesRetries, retriesLeft, surrenderRun, type FightOutcome, type LootEntry, type SeriesReward } from '../core/arena';
 import { CUBE_ID } from '../core/state';
 import { bagSlots, itemOf } from '../core/character';
 import { crossButton } from '../ui/CrossButton';
@@ -17,65 +23,47 @@ import { itemDescription, itemRows } from '../data/labels';
 import { enableSlotDrag } from '../ui/bagDrag';
 import { store } from '../game/store';
 import { Button } from '../ui/Button';
-import { battleResultBanner } from '../ui/BattleResultBanner';
+import { BattleArtifactFx } from '../ui/BattleArtifactFx';
+import { BattleResultModal } from '../ui/BattleResultModal';
 import { battleLootBags } from '../ui/BattleLootBags';
-import { createItemIcon } from '../ui/ItemIcon';
-import { Medallion } from '../ui/Medallion';
+import { createItemIcon, fistIcon } from '../ui/ItemIcon';
 import { Modal } from '../ui/Modal';
-import { panel } from '../ui/Panel';
 import { ResourceBar } from '../ui/ResourceBar';
-import { ScrollArea } from '../ui/ScrollArea';
 import { Slot } from '../ui/Slot';
-import { Tooltip, attachTooltip, type TooltipContent } from '../ui/Tooltip';
+import { drawStunOrbit, stunOrbitGraphics } from '../ui/StunOrbit';
+import { Tooltip, type TooltipContent } from '../ui/Tooltip';
 import { withUpgrade } from '../ui/upgradeTip';
 import { text } from '../ui/text';
 import { WOOD_COLOR as COLOR, DEPTH, GAME_H, GAME_W, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { VoxelView, type BlockLook } from '../ui/VoxelView';
+import { DEFAULT_ARENA_PITCH } from '../render3d/Arena3D';
 import { Battle3DLayer, webglAvailable } from '../render3d/Battle3DLayer';
 import type { AttackCtx, Fighter3D } from '../render3d/Fighter3D';
-import { showFullscreenControl } from '../mobile';
-import { shade } from '../render/iso';
+import { addBattleTestCameraControls, DEFAULT_BATTLE_TEST_VIEW, type BattleTestCameraView } from '../ui/BattleTestCamera';
+import { battleTestInput, loadBattleTestFighters, saveBattleTestFighters, type BattleTestFighter } from '../game/battleTestSetup';
 
 /** Пауза между ходами, мс (TurnDelay клиента — 0.35 с; в прототипе медленнее, чтобы успеть рассмотреть). */
 const TURN_MS = [1500, 760];
 /** Длительность клипа удара, мс (в клиенте 1 с; в прототипе медленнее). Урон — в момент попадания (~0.58 клипа). */
 const ATTACK_MS = [1250, 640];
+const HIT_PATTERN_MS = [560, 400];
 /** Рассыпание проигравшего и пауза перед окном итога (×1, ×2). */
 const CRUMBLE_MS = [1500, 900];
 const RESULT_PAUSE_MS = [700, 400];
 /** Срабатывание артефакта, мс. */
 const ARTIFACT_MS = [800, 420];
+const ARTIFACT_CAST_MS = [540, 340];
+const TRANSFER_MS = { lifesteal: [330, 205], reflect: [560, 350] };
 /** Уворот, мс (CharacterEvade — 0.83 с). */
 const EVADE_MS = [760, 400];
 /** Раскладка: слоты внизу по центру, лог слева снизу, полоски в шапке. */
 const SLOT_Y = 666;
 const SLOT_STEP = 60;
 const SLOT_GAP = 40;
-const BAR_W = 250;
 /** Пауза после пропущенного хода, мс — чтобы было видно, что боец стоит. */
 const SKIP_MS = [2000, 1000];
 /** Сколько держится надпись «СТАТА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
 const DISABLE_MS = [1600, 1000];
-/** Иконки состояния под барами. */
-const ICON = { w: 42, h: 24, gap: 6, y: 140 };
-/** Цвета иконок эффектов. */
-const EFFECT_ICON: Record<EffectId, { label: string; color: number }> = {
-  shield: { label: 'ЩИТ', color: 0x5f9fe8 },
-  burn: { label: 'ГОР', color: 0xe8661a },
-  poison: { label: 'ЯД', color: 0x3fae2c },
-  freeze: { label: 'ЛЁД', color: 0x6cc4ec },
-};
-
-/** Иконка состояния: отключённая стата или эффект. */
-interface StatusIcon {
-  key: string;
-  label: string;
-  color: number;
-  slash?: boolean;
-  count?: number;
-  tooltip: () => TooltipContent;
-}
-
 /** Ключ настройки рендера боя: '0' — прежняя 2D-изометрия, иначе 3D (three.js). */
 const RENDER_KEY = 'ctg.battle3d';
 /** Ячейка лута и награды в окне итога. */
@@ -94,17 +82,23 @@ interface FighterView {
   readonly x: number;
   playAttack(slot: number, style: AttackStyle, dur: number, onHit?: () => void, ctx?: AttackCtx): number;
   blockWorldPos(index: number): { x: number; y: number };
+  projectBodyPoint(point: Vec3): { x: number; y: number };
+  slotWorldPos(index: number): { x: number; y: number } | null;
   playEvade(dur: number): unknown;
-  playArtifact(slot: number, dur: number): unknown;
+  playArtifact(slot: number, dur: number, color: number): unknown;
+  setArtifactActive(slot: number, kind: ArtifactEffect['kind'] | null): unknown;
+  setWeaponBoosted(active: boolean): unknown;
+  setArtifactBlockGlows(blocks: ReadonlyMap<number, ArtifactBlockGlow>): unknown;
   playCrumble(dur?: number): number;
   flashBlock(index: number, color: number, ms?: number): unknown;
+  showHitPattern(cells: ReadonlyMap<number, number>, duration: number): void;
   setLookOf(fn: (index: number) => BlockLook): unknown;
   redraw(): unknown;
   /** Только 3D: удар пришёл в бойца / куб получил урон — эффекты рисует сама сцена. */
   struck?(block: number, outcome: 'hit' | 'evade' | 'shield', crit: boolean): void;
   damaged?(block: number, source: string, spread: boolean): void;
-  /** Только 3D: эффект на кубе (или на бойце — block null) появился / прошёл. */
-  setEffect?(block: number | null, effect: string, on: boolean): void;
+  /** Эффект на кубе или на бойце (block null) появился либо прошёл. */
+  setEffect(block: number | null, effect: EffectId, on: boolean): void;
 }
 
 interface SideView {
@@ -135,6 +129,11 @@ interface SideView {
    * пропадает только в момент попадания (событие break показывается в точке импакта клипа).
    */
   shownAlive: boolean[];
+  shownArtifacts: Map<number, number>;
+  spentArtifacts: Set<number>;
+  shownEffects: Map<EffectId, Map<number | null, string | undefined>>;
+  stunnedAt: number | null;
+  stunCenter: Vec3;
   name: Phaser.GameObjects.Text;
   /** Маркер «ходит» над моделью. */
   marker: Phaser.GameObjects.Container;
@@ -142,9 +141,21 @@ interface SideView {
   activeSlot: number | null;
 }
 
-/** Пошаговый бой: ходы идут сами (AutoUse), игрок может включать артефакты и ставить паузу. */
+interface BattleTestData {
+  back?: typeof SCENE.menu | typeof SCENE.login;
+  fighters?: Record<Side, BattleTestFighter>;
+  camera?: BattleTestCameraView;
+}
+
+const SKIP_TEXT = {
+  blocked: 'действие заблокировано', stamina: 'не хватает выносливости', mana: 'не хватает маны',
+  cooldown: 'слот в откате', nothing: 'слот недоступен', stunned: 'оглушён',
+};
+
+/** Пошаговый бой и его локальный ручной режим. */
 export class BattleScene extends BaseScene {
   private data_!: BattleSceneData;
+  private test?: Required<BattleTestData>;
   private b!: BattleState;
   private sides!: Record<Side, SideView>;
   private turnText!: Phaser.GameObjects.Text;
@@ -155,7 +166,6 @@ export class BattleScene extends BaseScene {
   private speedBtn!: Button;
   /** Игрок сдался в окне итога, не тратя повторы. */
   private surrenderedRun = false;
-  private queuedArtifact: number | null = null;
   private ended = false;
   /** Когда закрыли паузу: тот же ESC не должен сразу открыть её снова. */
   private resumedAt = -1;
@@ -171,45 +181,73 @@ export class BattleScene extends BaseScene {
   private get loot(): LootEntry[] {
     return store.state.loot?.entries ?? [];
   }
-  /** Сколько ходов сыграно и когда нажаты артефакты — ввод игрока, по которому сервер пересчитывает бой. */
   private mode: 'bots' | 'players' = 'bots';
   private rival?: RivalInfo;
   private steps = 0;
-  private artifactUses: Array<{ after: number; slot: number }> = [];
-  /** Последний удар был критом — его основной урон рисуется золотым. */
-
-  /** Удары, чья точка импакта ещё не наступила. */
-  private pendingHits = 0;
+  /** Ход уже рассчитан, а события ещё показываются. */
+  private playingTurn = false;
+  private hitPatternUntil = 0;
+  private artifactFx!: BattleArtifactFx;
+  private stunFx?: Phaser.GameObjects.Graphics;
   /** 3D-рендер боя (three.js); нет — бой рисуется 2D-изометрией. */
   private layer3d?: Battle3DLayer;
 
-  constructor() {
-    super(SCENE.battle);
+  constructor(key: typeof SCENE.battle | typeof SCENE.battleTest = SCENE.battle) {
+    super(key);
   }
 
-  init(data: BattleSceneData) {
-    this.data_ = data;
+  init(data: BattleSceneData | BattleTestData) {
+    const testData = data as BattleTestData | undefined;
+    this.test = this.scene.key === SCENE.battleTest
+      ? {
+        back: testData?.back ?? SCENE.menu,
+        fighters: testData?.fighters ?? loadBattleTestFighters(),
+        camera: testData?.camera ?? { ...DEFAULT_BATTLE_TEST_VIEW },
+      }
+      : undefined;
+    this.data_ = data as BattleSceneData;
   }
 
   create() {
     this.lines = [];
     this.paused = false;
     this.ended = false;
-    this.queuedArtifact = null;
-    this.active = 'player';
     this.skipped = false;
     this.surrendered = false;
-    this.pendingHits = 0;
+    this.playingTurn = false;
+    this.timer = undefined;
+    this.hitPatternUntil = 0;
+    this.stunFx = undefined;
     this.resumedAt = -1;
     this.speed = (this.registry.get('battle.speed') as number | undefined) ?? 0;
-    const c = store.state.characters.find((x) => x.uid === this.data_?.charUid);
     this.outcome = undefined;
     this.surrenderedRun = false;
-    this.setupScreen({ title: 'Арена', kicker: `БОЙ ${store.state.arenaRun?.fight ?? 1} ИЗ ${SERIES_LENGTH}`, back: null });
-    if (!c) {
-      this.add.existing(this.stubNote(640, 360, 'Бойца нет', 'Выбери бойца кнопкой «Арена» в меню.'));
-      new Button(this, 640, 460, 'В меню', { width: 220, height: 52, onClick: () => this.go(SCENE.menu) });
-      return;
+    if (this.test) {
+      const { player, enemy } = this.test.fighters;
+      this.setupScreen({ title: 'Тест боя', titleY: 35, back: null });
+      this.b = createBattle(1, battleTestInput(player), battleTestInput(enemy));
+      // В ручном режиме каждая пустая рука доступна для отдельного удара.
+      for (const f of [this.b.player, this.b.enemy]) {
+        for (const slot of f.slots) if (slot.type === 'Hand' && !slot.item) slot.ability = FIST;
+      }
+    } else {
+      const run = store.state.arenaRun;
+      this.setupScreen({ title: 'Арена', kicker: `БОЙ ${run?.fight ?? 1} ИЗ ${seriesLength(run)}`, back: null });
+      const c = store.state.characters.find((x) => x.uid === this.data_?.charUid);
+      // Сервер фиксирует бойца, противника и зерно для повторного расчёта боя.
+      const made = c && createRunBattle(store.state);
+      if (!made) {
+        this.add.existing(c
+          ? this.stubNote(640, 360, 'Бой не начат', 'Вернись к противнику и нажми «В бой».')
+          : this.stubNote(640, 360, 'Бойца нет', 'Выбери бойца кнопкой «Арена» в меню.'));
+        new Button(this, 640, 460, 'В меню', { width: 220, height: 52, onClick: () => this.go(SCENE.menu) });
+        return;
+      }
+      this.b = made.battle;
+      this.mode = run?.mode ?? 'bots';
+      this.rival = run?.opp?.player;
+      // Ушли с экрана победы — незабранный лут пропадает.
+      this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => store.state.loot && store.act('lootClose'));
     }
     this.layer3d = undefined;
     if (render3dEnabled() && webglAvailable()) {
@@ -218,24 +256,15 @@ export class BattleScene extends BaseScene {
       const firstText = this.children.list.findIndex((o) => o instanceof Phaser.GameObjects.Text);
       if (firstText >= 0) this.children.moveTo(this.layer3d.image, firstText);
     }
-    // боец, противник и зерно боя — из состояния (их зафиксировал сервер): тот же бой он пересчитает сам
-    const made = createRunBattle(store.state);
-    if (!made) {
-      this.add.existing(this.stubNote(640, 360, 'Бой не начат', 'Вернись к противнику и нажми «В бой».'));
-      new Button(this, 640, 460, 'В меню', { width: 220, height: 52, onClick: () => this.go(SCENE.menu) });
-      return;
-    }
-    this.b = made.battle;
-    // вид серии и соперник-игрок — запоминаем до итога: после боя их в состоянии уже нет
-    this.mode = store.state.arenaRun?.mode ?? 'bots';
-    this.rival = store.state.arenaRun?.opp?.player;
+    this.active = this.b.next;
     this.steps = 0;
-    this.artifactUses = [];
-    // ушли с экрана победы — незабранный лут пропадает
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => store.state.loot && store.act('lootClose'));
 
-    this.turnText = text(this, GAME_W / 2, 106, 'ХОД 0', { kind: 'mono', size: 15, color: COLOR.light }).setOrigin(0.5, 0);
+    const firstTurn = this.b.next === 'player' ? 'Первый ход за вами' : 'Первым ходит соперник';
+    const caption = this.test ? 'Нажми на слот, чтобы сделать ход' : this.mode === 'players' ? firstTurn.toUpperCase() : 'ХОД 0';
+    this.turnText = text(this, GAME_W / 2, 106, caption, { kind: 'mono', size: 15, color: COLOR.light }).setOrigin(0.5, 0);
     this.sides = { player: this.buildSide(this.b.player), enemy: this.buildSide(this.b.enemy) };
+    this.artifactFx = new BattleArtifactFx(this);
+    this.stunFx = stunOrbitGraphics(this);
     if (this.layer3d)
       for (const sv of Object.values(this.sides)) {
         // камера подбирается, когда на сцене оба бойца — подписи над моделями ставим после
@@ -243,30 +272,28 @@ export class BattleScene extends BaseScene {
         sv.marker.setX(sv.view.x);
       }
     // разделитель между слотами бойцов
-    this.add.rectangle(GAME_W / 2, SLOT_Y, 2, 64, 0xe6e2d8, 0.35);
+    battleSlotDivider(this, GAME_W / 2, SLOT_Y);
 
     new Button(this, 114, GAME_H - 72, 'Лог боя', {
       variant: 'wood', width: 188, height: 46, size: 17, onClick: () => this.showLog(),
     });
-    const artifact = this.firstArtifact();
-    if (artifact >= 0) {
-      const name = this.b.player.slots[artifact].item?.name ?? 'Артефакт';
-      new Medallion(this, GAME_W - 90, 528, name, 'shield', () => this.tryArtifact(artifact));
+
+    if (this.test) {
+      this.turnText.setStroke('#251509', 3);
+      this.buildTestCamera(this.test.camera);
+      this.buildTestControls(this.test);
+      this.push(`${this.b.player.name} против ${this.b.enemy.name}. Ручное управление.`);
+      this.refresh();
+      return;
     }
 
     // скорость боя — кнопкой справа внизу (над меткой DEBUG); то же переключается в меню паузы
     this.speedBtn = new Button(this, GAME_W - 16 - 78, GAME_H - 72, '', { variant: 'beige', width: 156, height: 44, size: 18, onClick: () => this.toggleSpeed() });
     this.speedBtn.setCaption(this.speedCaption());
-    // Меню боя справа сверху, левее иконки полноэкранного режима, если она доступна.
-    const burger = new Button(this, GAME_W - (showFullscreenControl() ? 96 : 44), 44, '', { variant: 'beige', width: 56, height: 50, onClick: () => this.pause() });
-    const lines = this.add.graphics();
-    lines.fillStyle(0x4a2a12, 1);
-    for (const dy of [-10, -2, 6]) lines.fillRoundedRect(-13, dy - 2, 26, 4, 2);
-    burger.add(lines);
+    battleMenuButton(this, GAME_W - 44, 44, () => this.pause());
     this.input.keyboard?.on('keydown-ESC', () => !this.ended && !this.children.list.some((o) => o instanceof Modal) && this.pause());
-    this.input.keyboard?.on('keydown-SPACE', () => this.tryArtifact(this.firstArtifact()));
 
-    this.push(`${this.b.player.name} против ${this.b.enemy.name}. Первым ходит игрок.`);
+    this.push(`${this.b.player.name} против ${this.b.enemy.name}. ${firstTurn}.`);
     // вышел покалеченным: стата могла перейти порог ещё до боя
     for (const f of [this.b.player, this.b.enemy]) {
       // статы без кубов в сборке отключены с начала — одной строкой; разбитые до боя — отдельно
@@ -280,26 +307,104 @@ export class BattleScene extends BaseScene {
     this.schedule(1000);
   }
 
+  update() {
+    const g = this.stunFx;
+    if (!g) return;
+    g.clear();
+    for (const { view, stunnedAt, stunCenter } of Object.values(this.sides)) {
+      if (stunnedAt !== null) drawStunOrbit(g, (point) => view.projectBodyPoint(point), stunCenter, this.time.now - stunnedAt);
+    }
+  }
+
+  private buildTestCamera(view: BattleTestCameraView) {
+    const sides = Object.values(this.sides);
+    const arena = this.layer3d?.arena;
+    if (arena) {
+      const fighters = sides.map((side) => {
+        const model = side.view as Fighter3D;
+        return { side, model, initialY: model.screenCentre().y };
+      });
+      addBattleTestCameraControls(this, view, () => {
+        arena.setCameraView(view.yaw, view.tilt, view.zoom);
+        for (const { side, model, initialY } of fighters) {
+          const point = model.screenCentre();
+          side.baseX = point.x;
+          side.marker.setPosition(point.x, Phaser.Math.Clamp(168 + point.y - initialY, 155, 465));
+        }
+      }, DEFAULT_ARENA_PITCH);
+      return;
+    }
+    addBattleTestCameraControls(this, view, () => {
+      for (const { view: fighter, right } of sides) {
+        (fighter as VoxelView).setScale(view.zoom).setYaw((right ? FACE_LEFT : FACE_RIGHT) - view.yaw);
+      }
+    });
+  }
+
+  private buildTestControls(test: Required<BattleTestData>) {
+    const restart = () => {
+      Tooltip.for(this).hide();
+      this.scene.restart(test);
+    };
+    const leave = () => this.go(test.back);
+    const h = GAME_H - 72;
+    for (const [side, x] of [['player', 114], ['enemy', GAME_W - 114]] as const) {
+      new Button(this, x, h - 100, `Настроить Варана ${side === 'player' ? 1 : 2}`, {
+        variant: 'beige', width: 188, height: 42, size: 16,
+        onClick: () => {
+          if (this.playingTurn) return;
+          editBattleTestFighter(this, test.fighters[side], (setup) => {
+            test.fighters[side] = setup;
+            saveBattleTestFighters(test.fighters);
+            restart();
+          });
+        },
+      });
+      new Button(this, x, h - 50, 'Ход без атаки', {
+        variant: 'wood', width: 188, height: 42, size: 16, onClick: () => this.testTurn(side, null),
+      });
+    }
+    new Button(this, GAME_W / 2, SLOT_Y - 66, 'Сбросить бой', {
+      variant: 'beige', width: 196, height: 43, size: 17, onClick: restart,
+    });
+    new Button(this, GAME_W - 114, h, test.back === SCENE.menu ? 'В меню' : 'К экрану входа', {
+      variant: 'wood', width: 188, height: 46, size: 17, onClick: leave,
+    });
+    this.input.keyboard?.on('keydown-ESC', () => {
+      if (!this.children.list.some((o) => o instanceof Modal)) leave();
+    });
+  }
+
+  private testTurn(side: Side, slot: number | null) {
+    if (this.paused || this.playingTurn || this.b.over) return;
+    Tooltip.for(this).hide();
+    const events = step(this.b, { side, slot });
+    this.playingTurn = true;
+    this.play(events, () => {
+      this.playingTurn = false;
+      this.refresh();
+      const skip = events.find((e) => e.t === 'skip');
+      if (this.b.over) this.turnText.setText(`${this.who(this.b.over.winner)} победил · сбрось бой для повтора`);
+      else if (skip) this.turnText.setText(`${this.who(side)} · ${SKIP_TEXT[skip.reason]}`);
+    });
+  }
+
   // ───────────── построение ─────────────
 
   private buildSide(f: Fighter): SideView {
     const right = f.side === 'enemy';
     // шапка бойца: имя и полоски у верхнего края; справа отступ под бургер
-    const edge = right ? GAME_W - (showFullscreenControl() ? 140 : 88) : 28;
-    const ox = right ? 1 : 0;
-    const barX = right ? edge - BAR_W : edge;
-    const name = text(this, edge, 16, f.name, { kind: 'display', size: 24, color: COLOR.light }).setOrigin(ox, 0);
-    const critText = text(this, edge, 44, '', { size: 11, color: COLOR.lightQuiet }).setOrigin(ox, 0);
-    const dodgeText = text(this, edge, 44, '', { size: 11, color: COLOR.lightQuiet }).setOrigin(ox, 0);
-    const hp = new ResourceBar(this, barX, 62, BAR_W, 14, COLOR.hp, 'КБ', true);
-    const st = new ResourceBar(this, barX, 79, BAR_W, 11, COLOR.stamina, 'ВН', true);
-    const mp = new ResourceBar(this, barX, 93, BAR_W, 11, COLOR.mana, 'МН', true);
-    // полоса целей под барами: статы бойца в порядке атаки соперника, ширина — по числу кубов (куда целит соперник)
-    const targets = this.add.container(barX, 110);
-    const status = this.add.container(0, ICON.y);
+    const edge = right ? GAME_W - 88 : 28;
+    const { name, critText, dodgeText, hp, st, mp, targets, status } = fighterHud(this, edge, 0, f.name, right);
     const cx = right ? 950 : 330;
     const bp = getBlueprint(f.blueprintId);
     const blocks = bp.blocks;
+    const xs = blocks.map((b) => b.pos[0]), zs = blocks.map((b) => b.pos[2]);
+    const stunCenter: Vec3 = [
+      (Math.min(...xs) + Math.max(...xs)) / 2,
+      Math.max(...blocks.map((b) => b.pos[1])) + 2,
+      (Math.min(...zs) + Math.max(...zs)) / 2,
+    ];
     const shownAlive = f.blocks.map((b) => b.alive);
     const view: FighterView = this.layer3d
       ? this.layer3d.arena.addFighter({
@@ -323,11 +428,12 @@ export class BattleScene extends BaseScene {
       slotMarkers: false,
       reserve: 1,
       equipped: f.slots.map((s) => itemModel(s.item?.id, s.item?.itemLevel)),
+      slotEffects: f.slots.map((s) => s.ability?.effects),
       idle: true,
       maxBlockPx: 40,
       // перёд модели (+Z) на экране: 180° — вправо-вниз, 270° — влево-вниз → бойцы смотрят друг на друга
       yaw: right ? FACE_LEFT : FACE_RIGHT,
-      interactive: true,
+      interactive: !this.test,
       colorOf: (i) => skinColorOf(f.blueprintId, f.skinId, i) ?? STAT_COLOR[f.blocks[i].stat],
         pattern: skinPatternOf(f.blueprintId, f.skinId),
       lookOf: (i) => (shownAlive[i] ? 'solid' : 'broken'),
@@ -347,11 +453,11 @@ export class BattleScene extends BaseScene {
         size: 52,
         label,
         tooltip: () => this.slotTooltip(f, slotIndex),
-        onClick: f.side === 'player' && s.type === 'Artifact' ? () => this.tryArtifact(slotIndex) : undefined,
+        onClick: this.test && s.ability ? () => this.testTurn(f.side, slotIndex) : undefined,
       });
       if (s.item) slot.setContent(createItemIcon(this, s.item, 34)).setItemGems(s.item);
-      else if (s.type === 'Hand') slot.setContent(text(this, 0, 4, '✊', { size: 22 }).setOrigin(0.5));
-      const cd = text(this, sx, SLOT_Y, '', { kind: 'display', size: 24, color: '#ffffff' }).setOrigin(0.5).setStroke('#000000', 4);
+      else if (s.type === 'Hand') slot.setContent(fistIcon(this));
+      const cd = battleCooldown(this, sx, SLOT_Y);
       if (!shown[slotIndex]) {
         slot.setVisible(false);
         cd.setVisible(false);
@@ -360,34 +466,35 @@ export class BattleScene extends BaseScene {
       cds.push(cd);
     });
     // маркер «ходит»: золотой треугольник с подписью над моделью
-    const marker = this.add.container(cx, 168).setDepth(DEPTH.ui);
-    const arrow = this.add.graphics();
-    arrow.fillStyle(COLOR.highlight, 1).fillTriangle(-17, -10, 17, -10, 0, 12);
-    arrow.lineStyle(2, 0x2b1a0a, 0.8).strokeTriangle(-17, -10, 17, -10, 0, 12);
-    marker.add(arrow);
-    marker.add(text(this, 0, -32, 'ХОДИТ', { kind: 'display', size: 28, color: COLOR.title }).setOrigin(0.5).setStroke('#140a02', 4));
-    this.tweens.add({ targets: marker, y: 176, duration: 450, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-    marker.setVisible(false);
-    return { fighter: f, view, hp, st, mp, slots, cds, status, statusKey: '', shownDisabled: [...f.disabled], critText, dodgeText, edge, right, baseX: view.x, aliveKey: f.blocks.map((b) => (b.alive ? 1 : 0)).join(''), shownAlive, name, marker, activeSlot: null, targets };
+    const marker = battleTurnMarker(this, cx, 168);
+    return { fighter: f, view, hp, st, mp, slots, cds, status, statusKey: '', shownDisabled: [...f.disabled], critText, dodgeText, edge, right, baseX: view.x, aliveKey: f.blocks.map((b) => (b.alive ? 1 : 0)).join(''), shownAlive, shownArtifacts: new Map(), spentArtifacts: new Set(), shownEffects: new Map(), stunnedAt: null, stunCenter, name, marker, activeSlot: null, targets };
   }
 
   private slotTooltip(f: Fighter, k: number) {
     const s = f.slots[k];
     const a = s.ability;
     if (!a) return { title: 'Пустой слот артефакта' };
+    if (s.artifact && s.item) {
+      const { settings } = s.artifact;
+      const { shownArtifacts, spentArtifacts } = this.sides[f.side];
+      const shown = shownArtifacts.get(k);
+      const rows: Array<[string, string]> = itemRows(s.item, settings).map(({ label, value }) => [label, value]);
+      rows.push(['Статус', shown ? `Зарядов осталось ${shown}` : spentArtifacts.has(k) ? 'Неактивен' : this.test ? 'Клик или триггер' : 'Ожидает триггера']);
+      return withUpgrade({ title: s.item.name, rows, note: s.item.description }, s.item);
+    }
     const rows: Array<[string, string]> = [];
     if (a.type !== 'ApplyEffect') {
-      // число ударов — с учётом свойства уровня (кинжал ур. 2–3 бьёт трижды)
+      // Число ударов с учётом свойств уровня оружия.
       const hits = s.item ? weaponStrike(s.item).hits : a.hits ?? 1;
       rows.push(['Урон', `${Math.round(slotDamageValue(f, s) * 10) / 10}${hits > 1 ? ` × ${hits}` : ''}${s.item ? ` · ур. ${s.item.itemLevel}` : ''}`]);
-      rows.push(['Удар', `${PATTERN_LABEL[patternOf(s)]}: ${patternDescription(patternOf(s))}`]);
+      rows.push(['Удар', `${PATTERN_LABEL[patternOf(s)]}: ${patternDescription(patternOf(s), perkOf(s.item))}`]);
       if (s.item && s.item.itemLevel >= 2) rows.push([`Ур. ${Math.min(3, s.item.itemLevel)}`, weaponPerkText(s.item.id, patternOf(s), Math.min(3, s.item.itemLevel))]);
     }
     rows.push(['Кулдаун', `${Math.max(1, a.cooldown)}`]);
     if (a.staminaCost) rows.push(['Выносливость', String(a.staminaCost)]);
     if (a.manaCost) rows.push(['Мана', String(a.manaCost)]);
     for (const e of a.effects) rows.push([EFFECTS[e].name, effectParts(e).join('; ') || '—']);
-    const note = s.type === 'Artifact' && f.side === 'player' ? 'Клик или пробел — активировать (ход не тратит).' : s.item ? undefined : s.ability ? 'Оружия нет — удар кулаком.' : 'Пустая рука не бьёт: кулак — только без оружия в руках.';
+    const note = s.item ? undefined : 'Оружия нет — удар кулаком.';
     return withUpgrade({ title: s.item?.name ?? (s.ability ? 'Кулак' : 'Пустая рука'), rows, note }, s.item);
   }
 
@@ -399,92 +506,73 @@ export class BattleScene extends BaseScene {
   }
 
   private tick() {
-    if (this.paused || this.ended) return;
-    const actor = this.b.next;
+    if (this.paused || this.ended || this.playingTurn || this.b.over) return;
+    const start = this.time.now;
     this.skipped = false;
     const events = step(this.b);
     this.steps++;
-    let delay = this.play(events);
-    // стата отключилась — следующий ход ждёт, пока надпись провисит
-    if (events.some((e) => e.t === 'disable')) delay += DISABLE_MS[this.speed];
-    // артефакт, нажатый перед своим ходом, срабатывает сразу после него — чтобы щит закрыл ход противника
-    if (actor === 'player' && this.queuedArtifact !== null) {
-      const k = this.queuedArtifact;
-      this.queuedArtifact = null;
-      const before = this.b.log.length;
-      this.artifactUses.push({ after: this.steps, slot: k });
-      if (useArtifact(this.b, 'player', k)) {
-        const evs = this.b.log.slice(before);
-        // показать после удара этого хода
-        this.time.delayedCall(delay, () => {
-          this.play(evs);
-          this.refresh();
-        });
-        delay += 60;
+    const hold = events.some((e) => e.t === 'disable') ? DISABLE_MS[this.speed] : 0;
+    this.playingTurn = true;
+    this.play(events, () => {
+      this.playingTurn = false;
+      this.refresh();
+      if (this.b.over) {
+        this.timer = this.time.delayedCall(Math.max(hold, this.hitPatternUntil - this.time.now), () => this.finish());
+      } else if (!this.paused) {
+        const turnMs = this.skipped ? SKIP_MS[this.speed] : TURN_MS[this.speed];
+        this.schedule(Math.max(hold + 250, turnMs - (this.time.now - start)));
       }
-    }
-    if (delay === 0) this.refresh();
-    else this.refreshIndicator();
-    if (this.b.over) {
-      this.ended = true; // дальше ходов нет; итог — когда долетит последний удар
-      this.time.delayedCall(delay, () => {
-        this.ended = false;
-        this.refresh();
-        this.finish();
-      });
-      return;
-    }
-    this.schedule(Math.max(delay + 250, this.skipped ? SKIP_MS[this.speed] : TURN_MS[this.speed]));
-  }
-
-  private firstArtifact(): number {
-    return this.b?.player.slots.findIndex((s) => s.type === 'Artifact' && s.ability) ?? -1;
-  }
-
-  private tryArtifact(k: number) {
-    if (k < 0 || this.ended || !this.b) return;
-    if (!canUseArtifact(this.b, 'player', k)) {
-      this.push('Артефакт не готов: кулдаун или не хватает маны.', true);
-      this.cameras.main.shake(100, 0.002);
-      return;
-    }
-    if (this.b.next === 'player') {
-      this.queuedArtifact = k;
-      this.push(`Артефакт сработает после твоего хода.`);
-    } else {
-      const before = this.b.log.length;
-      this.artifactUses.push({ after: this.steps, slot: k });
-      useArtifact(this.b, 'player', k);
-      this.play(this.b.log.slice(before));
-    }
-    this.refresh();
+    });
   }
 
   // ───────────── отрисовка событий ─────────────
 
+  private isAnimatedEvent(event: BattleEvent): boolean {
+    return event.t === 'attack' || event.t === 'artifactTransfer'
+      || (event.t === 'artifact' && this.sides[event.side].fighter.slots[event.slot].artifact?.effect.kind === 'inflict');
+  }
+
   /**
-   * Показать события хода. Удар проигрывается анимацией оружия, а урон и всё, что после, появляется
-   * в момент попадания. Возвращает задержку до последнего попадания, мс.
+   * Урон появляется при попадании клинка или сферы, лечение — по прилёте потока к бойцу.
    */
-  private play(events: BattleEvent[]): number {
-    const i = events.findIndex((e) => e.t === 'attack');
+  private play(events: BattleEvent[], done: () => void) {
+    if (this.ended || !this.sys.isActive()) return;
+    const i = events.findIndex((e) => this.isAnimatedEvent(e));
     if (i < 0) {
       this.present(events);
-      return 0;
+      done();
+      return;
     }
     this.present(events.slice(0, i));
-    const atk = events[i] as Extract<BattleEvent, { t: 'attack' }>;
+    const cue = events[i];
+    if (cue.t === 'artifact') {
+      this.playArtifactCast(cue, events.slice(i + 1), done);
+      return;
+    }
+    if (cue.t === 'artifactTransfer') {
+      const owner = this.sides[cue.from];
+      const from = owner.view;
+      const to = this.sides[cue.from === 'player' ? 'enemy' : 'player'].view;
+      const mirror = cue.kind === 'reflect' ? [...owner.shownArtifacts.keys()].find((k) => owner.fighter.slots[k].artifact?.effect.kind === 'reflect') : undefined;
+      this.refresh();
+      const arrival = () => {
+        if (this.ended || !this.sys.isActive()) return;
+        if (cue.kind === 'reflect') {
+          const p = to.blockWorldPos(cue.toBlock);
+          battleFloat(this, p.x, p.y - 85, 'ОТРАЖЕНИЕ', '#e2cdff', 22);
+        }
+        this.play(events.slice(i + 1), done);
+      };
+      this.artifactFx.fly(cue.kind, () => from.blockWorldPos(cue.fromBlock), () => to.blockWorldPos(cue.toBlock), TRANSFER_MS[cue.kind][this.speed], arrival, mirror === undefined ? undefined : () => from.slotWorldPos(mirror));
+      return;
+    }
+    if (cue.t !== 'attack') return;
+    const atk = cue;
     const sv = this.sides[atk.side];
     this.highlightSlot(atk.side, atk.slot);
-    const j = events.findIndex((e, k) => k > i && e.t === 'attack');
-    const now = j < 0 ? events.slice(i) : events.slice(i, j);
-    const later = j < 0 ? [] : events.slice(j);
-    const item = sv.fighter.slots[atk.slot]?.item;
-    let rest = 0;
-    this.pendingHits++;
     const slot = sv.fighter.slots[atk.slot];
     const ctx: AttackCtx = {
-      itemId: item?.id,
+      itemId: slot?.item?.id,
       pattern: slot ? patternOf(slot) : undefined,
       target: this.layer3d ? (this.sides[atk.side === 'player' ? 'enemy' : 'player'].view as Fighter3D) : undefined,
       block: atk.block,
@@ -492,25 +580,100 @@ export class BattleScene extends BaseScene {
       crit: atk.crit,
       effects: slot?.ability?.effects,
     };
-    const hitMs = sv.view.playAttack(atk.slot, attackStyleOf(item?.id), ATTACK_MS[this.speed], () => {
-      this.pendingHits--;
-      if (!this.sys.isActive()) return;
-      this.present(now);
-      // следующий удар (вторая рука) начинается в момент попадания первого; до refresh — чтобы его кубы не погасли раньше
-      if (later.length) this.play(later);
-      this.refresh();
+    this.refresh();
+    sv.view.playAttack(atk.slot, attackStyleOf(slot?.item?.id), ATTACK_MS[this.speed], () => {
+      if (this.ended || !this.sys.isActive()) return;
+      const next = events.findIndex((e, k) => k > i && this.isAnimatedEvent(e));
+      this.present(next < 0 ? events.slice(i) : events.slice(i, next));
+      if (next < 0) done();
+      else this.play(events.slice(next), done);
     }, ctx);
-    if (later.length) rest = this.estimate(later);
-    return hitMs + rest;
   }
 
-  /** Сколько займут удары в событиях (для паузы до следующего хода). */
-  private estimate(events: BattleEvent[]): number {
-    return events.filter((e) => e.t === 'attack').length * ATTACK_MS[this.speed] * 0.62;
+  private playArtifactCast(cue: Extract<BattleEvent, { t: 'artifact' }>, events: BattleEvent[], done: () => void) {
+    this.present([cue]);
+    const from = this.sides[cue.side].view;
+    const targetSide = cue.side === 'player' ? 'enemy' : 'player';
+    const to = this.sides[targetSide].view;
+    const effect = this.sides[cue.side].fighter.slots[cue.slot].artifact?.effect;
+    if (effect?.kind !== 'inflict') {
+      this.play(events, done);
+      return;
+    }
+    // После активации журнал сразу перечисляет клетки, на которые лёг эффект артефакта.
+    const blocks: number[] = [];
+    const applies = (event: BattleEvent | undefined): event is Extract<BattleEvent, { t: 'effect' }> =>
+      event?.t === 'effect' && event.source === 'artifact' && event.side === targetSide && event.effect === effect.element;
+    let applied = 0;
+    for (; applied < events.length; applied++) {
+      const event = events[applied];
+      const next = events[applied + 1];
+      if (applies(event) && event.block !== null) blocks.push(event.block);
+      else if (!(event.t === 'expire' && event.side === targetSide && applies(next) && next.block === event.block)) break;
+    }
+    if (!blocks.length) {
+      this.play(events, done);
+      return;
+    }
+    this.refresh();
+    const color = EFFECT_TINT[effect.element];
+    const targets = blocks.map((block) => () => to.blockWorldPos(block));
+    this.artifactFx.cast(color, () => from.slotWorldPos(cue.slot) ?? { x: from.x, y: 330 }, targets, ARTIFACT_CAST_MS[this.speed], () => {
+      if (this.ended || !this.sys.isActive()) return;
+      this.present(events.slice(0, applied), cue.item);
+      const points = targets.map((at) => at());
+      const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+      const y = Math.min(...points.map((p) => p.y));
+      battleFloat(this, x, y - 42, `${EFFECTS[effect.element].name.toUpperCase()} · ${cue.item}`, `#${color.toString(16)}`, 22);
+      this.refresh();
+      this.play(events.slice(applied), done);
+    });
   }
 
-  private present(events: BattleEvent[]) {
+  private syncArtifactBlockGlows(sv: SideView) {
+    const shieldedStats = new Set<Stat>();
+    let reflects = false;
+    for (const index of sv.shownArtifacts.keys()) {
+      const artifact = sv.fighter.slots[index].artifact;
+      if (artifact?.effect.kind === 'shield') shieldedStats.add(artifact.settings.stat);
+      if (artifact?.effect.kind === 'reflect') reflects = true;
+    }
+    const blocks = new Map<number, ArtifactBlockGlow>();
+    for (const { index, stat } of sv.fighter.blocks) {
+      if (!sv.shownAlive[index]) continue;
+      const shielded = shieldedStats.has(stat);
+      if (shielded) blocks.set(index, reflects ? 'both' : 'shield');
+      else if (reflects) blocks.set(index, 'reflect');
+    }
+    sv.view.setArtifactBlockGlows(blocks);
+  }
+
+  private showArtifact(side: Side, slot: number, active: boolean) {
+    const sv = this.sides[side];
+    const artifact = sv.fighter.slots[slot].artifact;
+    if (!artifact) return;
+    const { effect, charges } = artifact;
+    if (active) sv.shownArtifacts.set(slot, charges);
+    else {
+      sv.shownArtifacts.delete(slot);
+      sv.spentArtifacts.add(slot);
+    }
+    sv.view.setArtifactActive(slot, active ? effect.kind : null);
+    if (effect.kind === 'shield' || effect.kind === 'reflect') this.syncArtifactBlockGlows(sv);
+    if (effect.kind === 'damageBoost') {
+      sv.view.setWeaponBoosted([...sv.shownArtifacts.keys()].some((index) => sv.fighter.slots[index].artifact?.effect.kind === 'damageBoost'));
+    }
+    this.artifactFx.setSources(Object.values(this.sides).flatMap(({ fighter, view, shownArtifacts }) => [...shownArtifacts.keys()].flatMap((index) => {
+      const effect = fighter.slots[index].artifact?.effect;
+      if (!effect) return [];
+      const weapons = effect.kind === 'damageBoost' ? fighter.slots.flatMap((s, i) => s.item?.kind === 'weapon' ? [() => view.slotWorldPos(i)] : []) : [];
+      return [{ kind: effect.kind, at: () => view.slotWorldPos(index), weapons }];
+    })));
+  }
+
+  private present(events: BattleEvent[], artifactName?: string) {
     let hit: { pattern: WeaponPattern; crit: boolean; armored: boolean; pierced: boolean } | undefined;
+    let healCount = 0;
     for (const e of events) {
       switch (e.t) {
         case 'turn':
@@ -529,12 +692,21 @@ export class BattleScene extends BaseScene {
           const where = def.view.blockWorldPos(e.block);
           if (e.outcome === 'evade') {
             def.view.playEvade(EVADE_MS[this.speed]);
-            this.float(where.x, where.y, 'УВОРОТ', '#e6e2d8');
+            battleFloat(this, where.x, where.y, 'УВОРОТ', '#e6e2d8');
           }
-          else if (e.outcome === 'shield') this.float(where.x, where.y, 'ЩИТ', '#7fb8ff');
+          else if (e.outcome === 'shield') battleFloat(this, where.x, where.y, 'ЩИТ', '#7fb8ff');
           if (def.view.struck) def.view.struck(e.block, e.outcome, e.crit);
-          else if (e.outcome === 'hit') this.splash(where.x, where.y, e.crit);
-          else if (e.outcome === 'shield') this.splash(where.x, where.y, false, 0x7fb8ff);
+          else if (e.outcome === 'hit') splash(this, where.x, where.y, e.crit);
+          else if (e.outcome === 'shield') splash(this, where.x, where.y, false, 0x7fb8ff);
+          // В пакете события одного удара, включая перенос урона на соседние кубы.
+          const cells = new Map<number, number>();
+          for (const event of events) {
+            if (event.t !== 'damage' || event.source !== 'attack' || event.side !== def.fighter.side) continue;
+            cells.set(event.block, 0xffffff);
+          }
+          const duration = HIT_PATTERN_MS[this.speed];
+          def.view.showHitPattern(cells, duration);
+          this.hitPatternUntil = cells.size ? this.time.now + duration : 0;
           this.push(this.describeAttack(e));
           break;
         }
@@ -543,15 +715,18 @@ export class BattleScene extends BaseScene {
           const p = sv.view.blockWorldPos(e.block);
           const strike = e.source === 'attack' && !e.spread ? hit : undefined;
           const crit = strike?.crit;
-          const color = e.source === 'burn' ? '#ff8a1f' : e.source === 'poison' ? '#7dff4f' : crit ? '#ffd21f' : e.spread ? '#ff7d6b' : '#ffffff';
-          this.damageNumber(p.x, p.y, e.damage, color, e.spread, e.side, strike);
+          const color = e.boost ? '#ffbc4b' : e.source === 'reflect' ? '#c3baff' : e.source === 'burn' ? '#ff8a1f' : e.source === 'poison' ? '#7dff4f' : e.source === 'freeze' ? '#7fd4ff' : crit ? '#ffd21f' : e.spread ? '#ff7d6b' : '#ffffff';
+          damageNumber(this, p.x, p.y, e.damage, color, e.spread, e.side, strike, e.boost);
           if (sv.view.damaged) sv.view.damaged(e.block, e.source, e.spread);
           else {
-            sv.view.flashBlock(e.block, e.source === 'burn' ? 0xff8a2a : e.source === 'poison' ? 0x8af06a : 0xffffff);
+            if (e.source !== 'attack') sv.view.flashBlock(e.block, e.source === 'reflect' ? ARTIFACT_GLOW.reflect : e.source === 'burn' ? 0xff8a2a : e.source === 'poison' ? 0x8af06a : 0xffffff);
             // осколки цвета куба: от удара — больше, от перетекшего урона и эффектов — меньше
-            this.burst(p.x, p.y, STAT_COLOR[sv.fighter.blocks[e.block].stat], e.source === 'attack' && !e.spread ? 9 : 4, e.spread ? 0.6 : 1);
+            burst(this, p.x, p.y, STAT_COLOR[sv.fighter.blocks[e.block].stat], e.source === 'attack' && !e.spread ? 9 : 4, e.spread ? 0.6 : 1);
           }
-          if (e.source !== 'attack' && !e.spread) this.push(`${this.who(e.side)}: ${EFFECTS[e.source].name.toLowerCase()} −${Math.round(e.damage)} блоку.`);
+          if (e.source !== 'attack' && !e.spread) {
+            const label = e.source === 'reflect' ? 'отражение' : e.source === 'freeze' ? 'оттаивание' : EFFECTS[e.source].name.toLowerCase();
+            this.push(`${this.who(e.side)}: ${label} −${Math.round(e.damage)} блоку.`);
+          }
           break;
         }
         case 'break': {
@@ -559,16 +734,36 @@ export class BattleScene extends BaseScene {
           if (!this.layer3d) {
             this.cameras.main.shake(80, 0.002);
             const p = sv.view.blockWorldPos(e.block);
-            this.burst(p.x, p.y, STAT_COLOR[e.stat], 16, 1.5); // куб разлетелся
+            burst(this, p.x, p.y, STAT_COLOR[e.stat], 16, 1.5); // куб разлетелся
           }
           sv.shownAlive[e.block] = false;
           sv.view.setLookOf((i) => (sv.shownAlive[i] ? 'solid' : 'broken'));
+          if (sv.shownArtifacts.size) this.syncArtifactBlockGlows(sv);
           this.push(`${this.who(e.side)} теряет куб ${STAT_LABEL_GEN[e.stat]} (−1).`);
+          break;
+        }
+        case 'heal': {
+          const sv = this.sides[e.side];
+          if (e.restored) {
+            sv.shownAlive[e.block] = true;
+            sv.view.setLookOf((i) => (sv.shownAlive[i] ? 'solid' : 'broken'));
+            if (sv.shownArtifacts.size) this.syncArtifactBlockGlows(sv);
+          }
+          healNumber(this, () => sv.view.blockWorldPos(e.block), e.hp, Math.min(healCount++, 4) * 85);
+          this.push(`${this.who(e.side)} ${e.restored ? `восстанавливает куб ${STAT_LABEL_GEN[sv.fighter.blocks[e.block].stat]}` : `лечит куб на ${Math.round(e.hp)} HP`}.`);
+          break;
+        }
+        case 'enable': {
+          const sv = this.sides[e.side];
+          sv.shownDisabled = sv.shownDisabled.filter((stat) => stat !== e.stat);
+          this.push(`${this.who(e.side)}: ${STAT_LABEL[e.stat].toLowerCase()} снова работает.`);
           break;
         }
         case 'stun': {
           const sv = this.sides[e.side];
-          this.float(sv.baseX, 300, 'ОГЛУШЁН', COLOR.title, 30);
+          sv.stunnedAt = this.time.now;
+          const { x, y } = sv.view.projectBodyPoint(sv.stunCenter);
+          battleFloat(this, x, y - 32, 'ОГЛУШЁН', COLOR.title, 30);
           if (this.layer3d) this.layer3d.arena.shake(0.5);
           else this.cameras.main.shake(160, 0.004);
           this.push(`${this.who(e.side)} оглушён — пропустит следующий ход.`);
@@ -577,32 +772,62 @@ export class BattleScene extends BaseScene {
         case 'disable': {
           const sv = this.sides[e.side];
           if (!sv.shownDisabled.includes(e.stat)) sv.shownDisabled.push(e.stat);
-          this.announce(e.side, e.stat);
+          announceDisabledStat(this, this.sides[e.side].baseX, e.stat, DISABLE_MS[this.speed]);
           this.push(`${this.who(e.side)}: ${statDisabledTitle(e.stat).toLowerCase()} — ${disabledEffect(e.stat)}.`);
           break;
         }
-        case 'effect':
-          this.sides[e.side].view.setEffect?.(e.block, e.effect, true);
-          if (!e.refreshed) this.push(`${this.who(e.side)}: ${EFFECTS[e.effect].name.toLowerCase()}${e.block === null ? '' : ' на блоке'}.`);
+        case 'effect': {
+          const sv = this.sides[e.side];
+          const active = sv.shownEffects.get(e.effect) ?? new Map();
+          active.set(e.block, e.source === 'artifact' ? artifactName : undefined);
+          sv.shownEffects.set(e.effect, active);
+          sv.view.setEffect(e.block, e.effect, true);
+          if (!e.refreshed && e.source !== 'artifact') this.push(`${this.who(e.side)}: ${EFFECTS[e.effect].name.toLowerCase()}${e.block === null ? '' : ' на блоке'}.`);
           break;
+        }
         case 'expire':
-          this.sides[e.side].view.setEffect?.(e.block, e.effect, false);
+          this.sides[e.side].shownEffects.get(e.effect)?.delete(e.block);
+          this.sides[e.side].view.setEffect(e.block, e.effect, false);
           if (e.effect === 'shield') this.push(`${this.who(e.side)}: щит погас.`);
           break;
-        case 'artifact':
+        case 'artifact': {
+          const sv = this.sides[e.side];
+          const artifact = sv.fighter.slots[e.slot].artifact;
+          const effect = artifact?.effect;
           this.highlightSlot(e.side, e.slot);
-          this.sides[e.side].view.playArtifact(e.slot, ARTIFACT_MS[this.speed]);
-          this.push(`${this.who(e.side)} активирует «${e.item}».`);
+          if (effect?.kind === 'inflict') sv.spentArtifacts.add(e.slot);
+          else if (effect) this.showArtifact(e.side, e.slot, true);
+          const color = effect?.kind === 'inflict' ? EFFECT_TINT[effect.element] : ARTIFACT_GLOW[effect?.kind ?? 'shield'];
+          sv.view.playArtifact(e.slot, ARTIFACT_MS[this.speed], color);
+          let detail = '';
+          if (e.area && effect?.kind === 'inflict') detail = ` · ${EFFECTS[effect.element].name.toLowerCase()} · радиус ${e.area.radius} · кубов: ${e.area.cubes} (${this.who(e.side === 'player' ? 'enemy' : 'player')})`;
+          if (effect?.kind === 'damageBoost') detail = ` · урон оружия ×${effect.multiplier}`;
+          this.push(`${this.who(e.side)} активирует «${e.item}»${detail}.`);
+          break;
+        }
+        case 'artifactCharge': {
+          const sv = this.sides[e.side];
+          sv.shownArtifacts.set(e.slot, e.remaining);
+          sv.cds[e.slot].setText(String(e.remaining));
+          break;
+        }
+        case 'artifactExpire':
+          this.showArtifact(e.side, e.slot, false);
+          this.sides[e.side].cds[e.slot].setText('');
+          this.refreshIndicator();
+          this.push(`${this.who(e.side)}: действие «${e.item}» закончилось.`);
           break;
         case 'skip': {
           this.skipped = true;
           const sv = this.sides[e.side];
-          this.float(sv.baseX, 330, 'ПРОПУСК ХОДА', COLOR.light, 22, true);
-          const why = { blocked: 'под щитом — не атакует', stamina: 'не хватает выносливости', cooldown: 'всё в откате', nothing: 'нечем бить', stunned: 'оглушён' }[e.reason];
+          if (e.reason === 'stunned') sv.stunnedAt = null;
+          battleFloat(this, sv.baseX, 330, 'ПРОПУСК ХОДА', COLOR.light, 22, true);
+          const why = this.test ? SKIP_TEXT[e.reason] : { ...SKIP_TEXT, blocked: 'под щитом — не атакует', cooldown: 'всё в откате', nothing: 'нечем бить' }[e.reason];
           this.push(`${this.who(e.side)} пропускает ход: ${why}.`, true);
           break;
         }
         case 'end':
+          for (const sv of Object.values(this.sides)) sv.stunnedAt = null;
           break;
       }
     }
@@ -630,162 +855,6 @@ export class BattleScene extends BaseScene {
 
   private who(side: Side) {
     return side === 'player' ? this.b.player.name : this.b.enemy.name;
-  }
-
-  /** Разлёт кубиков-осколков цвета куба: летят вверх-в стороны и падают, вращаясь. */
-  private burst(x: number, y: number, color: number, count: number, power = 1) {
-    for (let i = 0; i < count; i++) {
-      const size = Phaser.Math.Between(4, 8) * (power > 1 ? 1.2 : 1);
-      const k = Phaser.Math.FloatBetween(0.7, 1.25);
-      const c = shade(color, k);
-      const r = this.add.rectangle(x, y, size, size, c).setStrokeStyle(1, shade(color, 0.55), 0.9).setDepth(DEPTH.ui - 1);
-      r.setAngle(Phaser.Math.Between(0, 90));
-      const ang = Phaser.Math.FloatBetween(-Math.PI * 0.95, -Math.PI * 0.05); // вверх и в стороны
-      const v = Phaser.Math.FloatBetween(90, 230) * power;
-      const vx = Math.cos(ang) * v, vy = Math.sin(ang) * v;
-      const g = 620;
-      const life = Phaser.Math.Between(520, 820);
-      const spin = Phaser.Math.Between(-540, 540);
-      this.tweens.addCounter({
-        from: 0,
-        to: life / 1000,
-        duration: life,
-        onUpdate: (tw) => {
-          const t = tw.getValue() ?? 0;
-          r.setPosition(x + vx * t, y + vy * t + (g * t * t) / 2);
-          r.setAngle(r.angle + spin / 60);
-          r.setAlpha(Math.min(1, 2.2 * (1 - (t * 1000) / life)));
-        },
-        onComplete: () => r.destroy(),
-      });
-    }
-  }
-
-  /** Сплэш в месте удара: вспышка, кольцо и лучи. */
-  private splash(x: number, y: number, crit: boolean, color = 0xffffff) {
-    const g = this.add.graphics().setDepth(DEPTH.ui - 1);
-    const rays = Array.from({ length: crit ? 10 : 7 }, (_, i) => (i / (crit ? 10 : 7)) * Math.PI * 2 + Phaser.Math.FloatBetween(-0.2, 0.2));
-    const maxR = crit ? 78 : 56;
-    this.tweens.addCounter({
-      from: 0,
-      to: 1,
-      duration: crit ? 520 : 420,
-      ease: 'Cubic.easeOut',
-      onUpdate: (tw) => {
-        const u = tw.getValue() ?? 0;
-        const a = 1 - u;
-        g.clear();
-        g.fillStyle(color, 0.9 * a).fillCircle(x, y, 8 + 22 * u * (1 - u) * 4 * (crit ? 1.3 : 1));
-        g.fillStyle(crit ? COLOR.highlight : 0xfff3c4, 0.5 * a).fillCircle(x, y, 4 + 30 * u);
-        g.lineStyle(crit ? 5 : 4, crit ? COLOR.highlight : color, a).strokeCircle(x, y, maxR * u);
-        g.lineStyle(crit ? 4 : 3, color, a);
-        for (const t of rays) {
-          const r0 = maxR * (0.25 + 0.6 * u), r1 = maxR * (0.45 + 0.75 * u);
-          g.lineBetween(x + Math.cos(t) * r0, y + Math.sin(t) * r0 * 0.75, x + Math.cos(t) * r1, y + Math.sin(t) * r1 * 0.75);
-        }
-      },
-      onComplete: () => g.destroy(),
-    });
-  }
-
-  /**
-   * Число урона летит по параболе «с физикой»: подпрыгивает от места попадания в сторону от атакующего
-   * и падает. Чем больше урон — тем крупнее число и тем оно «тяжелее»: ниже прыжок, медленнее в сторону.
-   */
-  private damageNumber(x: number, y: number, dmg: number, color: string, spread: boolean, side: Side, hit?: { pattern: WeaponPattern; crit: boolean; armored: boolean; pierced: boolean }) {
-    const v = Math.round(dmg * 10) / 10;
-    const heavy = Phaser.Math.Clamp(dmg / 400, 0, 1); // 0 — лёгкое, 1 — тяжёлое (400+ урона; прочность куба — 100)
-    const size = spread ? 22 : Math.round((24 + 26 * heavy) * (hit?.crit ? 1.3 : 1) * 1.35);
-    const label = text(this, 0, 0, `−${v}`, { kind: 'display', size, color })
-      .setOrigin(0.5)
-      .setStroke('#140a02', spread ? 4 : 6)
-      .setShadow(0, 3, '#000000', 4, true, true)
-      .setDepth(DEPTH.ui);
-    const t = this.add.container(x, y).setDepth(DEPTH.ui);
-    const fx = this.add.graphics();
-    t.add([fx, label]);
-    const edge = label.width / 2;
-    const h = size / 2;
-    if (hit?.crit) {
-      fx.fillStyle(0xffb72e);
-      for (let i = 0; i < 8; i++) {
-        const a = (i + 0.5) * Math.PI / 4;
-        fx.fillTriangle(Math.cos(a - 0.16) * edge, Math.sin(a - 0.16) * h,
-          Math.cos(a + 0.16) * edge, Math.sin(a + 0.16) * h,
-          Math.cos(a) * (edge + 12), Math.sin(a) * (h + 14));
-      }
-    }
-    fx.lineStyle(3, 0xffdb9c);
-    switch (hit?.pattern) {
-      case 'precise':
-        for (const d of [-1, 1]) {
-          fx.lineBetween(d * (edge + 3), -6, d * (edge + 3), 6);
-          fx.lineBetween(d * edge, 0, d * (edge + 7), 0);
-        }
-        break;
-      case 'cleave':
-        label.setAngle(-10);
-        fx.lineBetween(-edge - 7, h + 3, edge + 5, -h);
-        break;
-      case 'pierce':
-        fx.lineBetween(-edge - 14, 2, edge + 7, 2);
-        fx.fillStyle(0xffdb9c).fillTriangle(edge, -3, edge + 10, 2, edge, 7);
-        break;
-      case 'crush':
-        label.setScale(1.14, 0.88);
-        this.tweens.add({ targets: label, scaleY: 1, duration: 180, ease: 'Back.easeOut' });
-        break;
-      case 'split':
-        fx.fillStyle(0xffab64);
-        for (const d of [-1, 1]) fx.fillTriangle(d * edge, 4, d * (edge + 9), -8, d * (edge + 6), 9);
-        break;
-      case 'carry':
-        fx.lineBetween(-edge, h + 2, edge, h + 2);
-        break;
-    }
-    if (hit?.armored) {
-      const sx = edge * 1.15 + 22;
-      fx.fillStyle(0x72baff).lineStyle(2, 0x19324c);
-      fx.beginPath().moveTo(sx - 8, -9).lineTo(sx + 8, -9).lineTo(sx + 7, 2)
-        .lineTo(sx, 10).lineTo(sx - 7, 2).closePath().fillPath().strokePath();
-      if (hit.pierced) fx.beginPath().moveTo(sx + 2, -8).lineTo(sx - 2, -1).lineTo(sx + 1, 1).lineTo(sx - 2, 6).strokePath();
-    }
-    // в сторону от атакующего: урон по противнику летит вправо, по игроку — влево
-    const away = side === 'enemy' ? 1 : -1;
-    const vx = away * Phaser.Math.FloatBetween(90, 170) * (1 - 0.6 * heavy) * (spread ? 1.2 : 1) + Phaser.Math.FloatBetween(-20, 20);
-    const vy = -Phaser.Math.FloatBetween(400, 470) * (1 - 0.25 * heavy) * (spread ? 0.8 : 1);
-    const g = 800 + 200 * heavy; // тяжёлое падает быстрее
-    const life = 1050;
-    t.setScale(0.4);
-    this.tweens.add({ targets: t, scale: 1, duration: 140, ease: 'Back.easeOut' });
-    // парабола без отскоков; лёгкое число крутится сильнее, тяжёлое почти не крутится
-    const spin = away * Phaser.Math.FloatBetween(30, 90) * (1 - heavy);
-    this.tweens.addCounter({
-      from: 0,
-      to: life / 1000,
-      duration: life,
-      onUpdate: (tw) => {
-        const s = tw.getValue() ?? 0;
-        t.setPosition(x + vx * s, y + vy * s + (g * s * s) / 2);
-        t.setAngle(spin * s);
-        t.setAlpha(Math.min(1, (1 - (s * 1000) / life) * 3));
-      },
-      onComplete: () => t.destroy(),
-    });
-  }
-
-  /** Крупная надпись над моделью: стата отключена порогом. */
-  private announce(side: Side, stat: Stat) {
-    const sv = this.sides[side];
-    const hex = `#${STAT_COLOR[stat].toString(16).padStart(6, '0')}`;
-    const box = this.add.container(sv.baseX, 246).setDepth(DEPTH.ui + 1);
-    const title = text(this, 0, 0, statDisabledTitle(stat).toUpperCase(), { kind: 'display', size: 34, color: hex }).setOrigin(0.5).setStroke('#000000', 6);
-    const sub = text(this, 0, 32, disabledEffect(stat), { size: 16, color: COLOR.light }).setOrigin(0.5).setStroke('#000000', 4);
-    box.add([title, sub]).setScale(0.6).setAlpha(0);
-    const total = DISABLE_MS[this.speed];
-    this.tweens.add({ targets: box, scale: 1, alpha: 1, duration: 180, ease: 'Back.easeOut' });
-    this.tweens.add({ targets: box, alpha: 0, y: 226, delay: total - 320, duration: 320, ease: 'Cubic.easeIn', onComplete: () => box.destroy() });
-    this.cameras.main.shake(140, 0.003);
   }
 
   /** Строка под именем: «крит X% · уворот Y%», отключённое — цветом поражения. */
@@ -819,56 +888,33 @@ export class BattleScene extends BaseScene {
       }),
     }));
     for (const id of ['shield', 'burn', 'poison', 'freeze'] as EffectId[]) {
-      const list = f.effects.filter((e) => e.id === id);
+      const active = sv.shownEffects.get(id);
+      if (!active?.size) continue;
+      const list = [...active].filter(([block]) => block === null || sv.shownAlive[block]);
       if (!list.length) continue;
+      const sources = [...new Set(list.flatMap(([, source]) => source ? [source] : []))];
       icons.push({
-        key: `fx-${id}-${list.length}`,
-        label: EFFECT_ICON[id].label,
-        color: EFFECT_ICON[id].color,
+        key: `fx-${id}-${list.length}-${sources.join(',')}`,
+        ...EFFECT_STATUS[id],
         count: list.length > 1 ? list.length : undefined,
         tooltip: () => ({
           title: EFFECTS[id].name,
           rows: [
-            ...(id === 'shield' ? [] : ([['Блоков', String(f.effects.filter((e) => e.id === id).length)]] as Array<[string, string]>)),
-            ['Осталось', turns(Math.max(0, ...f.effects.filter((e) => e.id === id).map((e) => e.remaining)))],
+            ...(id === 'shield' ? [] : ([['Блоков', String(list.length)]] as Array<[string, string]>)),
+            ...sources.map((name): [string, string] => ['Источник', name]),
+            ['Осталось', turns(Math.max(0, ...f.effects.filter((e) => e.id === id && active.has(e.block)).map((e) => e.remaining)))],
           ],
           note: id === 'shield' ? 'Физический урон не проходит, но владелец не атакует, пока стоит купол.' : `${effectParts(id).join('; ')}.`,
         }),
       });
     }
-    if (f.stunned) icons.push({ key: 'stun', label: 'ОГЛ', color: 0xc9a227, tooltip: () => ({ title: 'Оглушён', note: 'Пропустит свой следующий ход (булава ур. 2–3).' }) });
+    if (sv.stunnedAt !== null) icons.push({ ...STUN_STATUS, tooltip: () => ({ title: 'Оглушён', note: 'Пропустит свой следующий ход (булава ур. 2–3).' }) });
     const key = icons.map((i) => i.key).join('|');
     if (key === sv.statusKey) return;
     sv.statusKey = key;
     Tooltip.for(this).hide();
     sv.status.removeAll(true);
-    icons.forEach((ic, k) => {
-      const step = ICON.w + ICON.gap;
-      const x = sv.right ? sv.edge - ICON.w - k * step : sv.edge + k * step;
-      const g = this.add.graphics();
-      g.fillStyle(0x16171a, 0.9).fillRoundedRect(x, 0, ICON.w, ICON.h, 4);
-      g.fillStyle(ic.color, 1).fillRoundedRect(x + 2, 2, ICON.w - 4, ICON.h - 4, 3);
-      const label = text(this, x + ICON.w / 2, ICON.h / 2, ic.label, { kind: 'mono', size: 11, weight: 700, color: '#ffffff' }).setOrigin(0.5).setStroke('#000000', 3);
-      const parts: Phaser.GameObjects.GameObject[] = [g, label];
-      if (ic.slash) {
-        // перечёркнуто: тёмная подложка + светлая черта, видна на любом цвете статы
-        g.lineStyle(5, 0x000000, 0.85).lineBetween(x + 4, ICON.h - 3, x + ICON.w - 4, 3);
-        g.lineStyle(2, 0xffffff, 1).lineBetween(x + 4, ICON.h - 3, x + ICON.w - 4, 3);
-      }
-      if (ic.count) parts.push(text(this, x + ICON.w - 2, ICON.h + 1, `×${ic.count}`, { kind: 'mono', size: 10, weight: 700, color: COLOR.light }).setOrigin(1, 0.5).setStroke('#000000', 3));
-      const hit = this.add.rectangle(x, 0, ICON.w, ICON.h, 0x000000, 0).setOrigin(0).setInteractive();
-      attachTooltip(hit, ic.tooltip);
-      parts.push(hit);
-      sv.status.add(parts);
-    });
-  }
-
-  private float(x: number, y: number, s: string, color: string, size = 20, backdrop = false) {
-    const t = text(this, x, y, s, { kind: 'display', size, color }).setOrigin(0.5).setStroke('#000000', 4).setDepth(DEPTH.ui);
-    const label = backdrop
-      ? this.add.container(x, y, [panel(this, -t.width / 2 - 16, -t.height / 2 - 6, t.width + 32, t.height + 12, 'brown'), t.setPosition(0, 0)]).setDepth(DEPTH.ui)
-      : t;
-    this.tweens.add({ targets: label, y: y - 46, alpha: 0, duration: 900, ease: 'Cubic.easeOut', onComplete: () => label.destroy() });
+    drawBattleStatus(this, sv.status, sv.edge, sv.right, icons);
   }
 
   private push(line: string, quiet = false) {
@@ -878,21 +924,10 @@ export class BattleScene extends BaseScene {
   private showLog() {
     if (this.children.list.some((o) => o instanceof Modal)) return;
     this.paused = true;
-    const m = new Modal(this, {
-      title: 'Лог боя', width: 720, height: 520,
-      onClose: () => {
-        this.resume();
-        if (this.ended) this.time.delayedCall(0, () => this.showResult());
-      },
+    battleLog(this, this.lines, () => {
+      this.resume();
+      if (this.ended) this.time.delayedCall(0, () => this.showResult());
     });
-    const { content, innerW, innerH } = m.card;
-    const log = new ScrollArea(this, 0, 0, innerW - 15, innerH - 58);
-    content.add(log);
-    log.layout(log.addLines(0, 0, this.lines.join('\n'), { size: 15, wrap: log.w, lineGap: 3 }));
-    log.scrollTo(Infinity);
-    content.add(new Button(this, innerW / 2, innerH - 20, 'Закрыть', {
-      variant: 'beige', width: 184, height: 44, size: 17, onClick: () => m.close(),
-    }));
   }
 
   private refresh() {
@@ -905,13 +940,23 @@ export class BattleScene extends BaseScene {
       sv.mp.set(f.mana, f.maxMana);
       // разбитые кубы перестают закрывать грани соседей — пересчитать видимость, иначе останутся дыры
       const alive = f.blocks.map((b) => (b.alive ? 1 : 0)).join('');
-      if (alive !== sv.aliveKey && this.pendingHits === 0) {
+      if (alive !== sv.aliveKey && !this.playingTurn) {
         // догнать состояние, когда все удары хода уже показаны (страховка — обычно кубы гасит событие break)
         sv.aliveKey = alive;
         f.blocks.forEach((b, i) => (sv.shownAlive[i] = b.alive));
         sv.view.setLookOf((i) => (sv.shownAlive[i] ? 'solid' : 'broken'));
+        if (sv.shownArtifacts.size) this.syncArtifactBlockGlows(sv);
       } else sv.view.redraw();
-      f.slots.forEach((s, k) => sv.cds[k].setText(s.ability && s.cooldown > 0 ? String(s.cooldown) : ''));
+      f.slots.forEach((s, k) => {
+        if (s.artifact?.spent && !this.playingTurn) {
+          if (sv.shownArtifacts.has(k)) {
+            if (s.artifact.remaining > 0) sv.shownArtifacts.set(k, s.artifact.remaining);
+            else this.showArtifact(side, k, false);
+          } else sv.spentArtifacts.add(k);
+        }
+        const count = s.artifact ? sv.shownArtifacts.get(k) ?? 0 : s.cooldown;
+        sv.cds[k].setText(count > 0 ? String(count) : '');
+      });
       this.drawCritDodge(sv);
       this.drawStatus(sv);
       if (sv.targets) this.drawTargets(sv, side === 'enemy' ? this.b.player.target : this.b.enemy.target);
@@ -924,34 +969,10 @@ export class BattleScene extends BaseScene {
    * заливка — живые кубы (по показанному на экране состоянию). Стрелка — над статой, которую бьют сейчас.
    */
   private drawTargets(sv: SideView, order: readonly Stat[]) {
-    const box = sv.targets!;
-    box.removeAll(true);
     const f = sv.fighter;
-    const total = f.blocks.length;
-    const H = 18;
-    const gap = 3;
-    const segs = order
-      .map((st) => {
-        const idx = f.blocks.filter((b) => b.stat === st).map((b) => b.index);
-        return { st, n: idx.length, alive: idx.filter((i) => sv.shownAlive[i]).length };
-      })
-      .filter((x) => x.n > 0);
-    const current = segs.find((x) => x.alive > 0)?.st;
-    const usable = BAR_W - gap * (segs.length - 1);
-    const g = this.add.graphics();
-    box.add(g);
-    let x = 0;
-    for (const sg of segs) {
-      const w = (usable * sg.n) / total;
-      const c = STAT_COLOR[sg.st];
-      g.fillStyle(c, 0.22).fillRect(x, 0, w, H);
-      g.fillStyle(c, 1).fillRect(x, 0, (w * sg.alive) / sg.n, H);
-      const on = sg.st === current;
-      g.lineStyle(on ? 2 : 1, on ? COLOR.highlight : 0x000000, on ? 1 : 0.35).strokeRect(x, 0, w, H);
-      if (w > 34) box.add(text(this, x + w / 2, H / 2, w > 70 ? `${STAT_SHORT[sg.st]} ${sg.alive}/${sg.n}` : `${sg.alive}`, { kind: 'mono', size: 10, weight: 700, color: '#ffffff' }).setOrigin(0.5).setStroke('#000000', 3));
-      if (on) g.fillStyle(COLOR.highlight, 1).fillTriangle(x + w / 2 - 6, H + 9, x + w / 2 + 6, H + 9, x + w / 2, H + 2);
-      x += w + gap;
-    }
+    drawBattleTargets(this, sv.targets!, order.map((st) => ({
+      st, n: f.cubeTotals[st], alive: f.blocks.filter((b) => b.stat === st && sv.shownAlive[b.index]).length,
+    })));
   }
 
   /** Чей ход, подсветка слота этого хода и готовность артефактов. */
@@ -959,16 +980,14 @@ export class BattleScene extends BaseScene {
     for (const side of ['player', 'enemy'] as Side[]) {
       const sv = this.sides[side];
       const f = sv.fighter;
-      const isActive = this.active === side && !this.b.over;
+      const isActive = this.active === side && !this.b.over && (!this.test || this.b.turn > 0);
       sv.name.setColor(isActive ? COLOR.title : COLOR.lightQuiet);
       sv.marker.setVisible(isActive);
       f.slots.forEach((s, k) => {
-        let accent: number | null = null;
-        if (side === 'player' && s.type === 'Artifact' && s.ability) {
-          accent = this.queuedArtifact === k ? COLOR.highlight : canUseArtifact(this.b, 'player', k) ? 0x3f9a3a : null;
-        }
-        if (sv.activeSlot === k) accent = COLOR.highlight; // способность этого хода
-        sv.slots[k].setAccent(accent);
+        const kind = s.artifact?.effect.kind;
+        const spent = sv.spentArtifacts.has(k);
+        const accent = spent ? null : kind && sv.shownArtifacts.has(k) ? ARTIFACT_GLOW[kind] : sv.activeSlot === k ? COLOR.highlight : null;
+        sv.slots[k].setAlpha(spent ? 0.38 : 1).setAccent(accent);
       });
     }
   }
@@ -992,60 +1011,30 @@ export class BattleScene extends BaseScene {
     if (this.children.list.some((o) => o instanceof Modal)) return; // уже открыто окно
     // бой окончен (итог закрыли крестиком или он ещё не показан) — бургер открывает итог
     if (this.ended) return this.showResult();
+    if (this.b.over) return;
     this.paused = true;
-    const m = new Modal(this, { title: 'Пауза', width: 440, height: 426, onClose: () => this.resume() });
-    const w = m.card.innerW;
-    const add = (o: Phaser.GameObjects.GameObject) => m.card.content.add(o);
-    add(text(this, w / 2, 0, `Ход ${this.b.turn} · seed ${this.b.seed}`, { kind: 'mono', size: 13, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    add(new Button(this, w / 2, 56, 'Продолжить', { width: w, height: 52, onClick: () => m.close() }));
-    const sp = new Button(this, w / 2, 116, this.speedCaption(), { variant: 'beige', width: w, height: 46, size: 20 });
-    sp.setOnClick(() => {
-      this.toggleSpeed();
-      sp.setCaption(this.speedCaption());
-    });
-    add(sp);
-    add(
-      new Button(this, w / 2, 172, 'Сдаться', {
-        variant: 'danger',
-        width: w,
-        height: 46,
-        size: 20,
-        onClick: () => {
-          m.destroy();
-          this.b.over = { winner: 'enemy', reason: 'death' };
-          this.push('Ты сдался.');
-          this.finish(true);
-        },
-      }),
-    );
-    add(
-      new Button(this, w / 2, 228, 'Выйти с арены', {
-        variant: 'beige',
-        width: w,
-        height: 46,
-        size: 20,
-        onClick: () => {
-          m.destroy();
-          this.paused = false; // подтверждение само поставит паузу и снимет её по «Остаться»
-          this.confirmLeave();
-        },
-      }),
-    );
     const renderCaption = () => `Бой: ${render3dEnabled() ? '3D' : '2D'}${render3dEnabled() === !!this.layer3d ? '' : ' · со следующего боя'}`;
-    const rb = new Button(this, w / 2, 284, renderCaption(), { variant: 'beige', width: w, height: 46, size: 20 });
-    rb.setOnClick(() => {
-      try {
-        localStorage.setItem(RENDER_KEY, render3dEnabled() ? '0' : '1');
-      } catch {
-        return;
-      }
-      rb.setCaption(renderCaption());
+    battlePause(this, {
+      summary: `Ход ${this.b.turn} · seed ${this.b.seed}`,
+      speed: this.speedCaption(), mode: renderCaption(), onClose: () => this.resume(),
+      onSpeed: () => { this.toggleSpeed(); return this.speedCaption(); },
+      onMode: () => {
+        try { localStorage.setItem(RENDER_KEY, render3dEnabled() ? '0' : '1'); } catch { /* Хранилище недоступно. */ }
+        return renderCaption();
+      },
+      onSurrender: () => {
+        this.b.over = { winner: 'enemy', reason: 'death' };
+        this.push('Ты сдался.');
+        this.finish(true);
+      },
+      onLeave: () => {
+        this.paused = false;
+        this.confirmLeave();
+      },
     });
-    add(rb);
-    add(text(this, w / 2, 322, 'ESC — меню · пробел — артефакт', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
   }
 
-  /** Выход с арены посреди боя — засчитывается поражением (в прототипе ни на что не влияет). */
+  /** Выход с арены посреди боя засчитывается поражением. */
   private confirmLeave() {
     if (this.ended) return this.go(SCENE.menu);
     const wasPaused = this.paused;
@@ -1060,7 +1049,9 @@ export class BattleScene extends BaseScene {
     });
     const w = m.card.innerW;
     const inSeries = !!store.state.arenaRun;
-    m.card.content.add(text(this, w / 2, 10, inSeries && lossRule(this.mode) === 'drop' ? 'Серия закончится поражением —\nоружие в руках и содержимое рюкзака пропадут.' : inSeries ? 'Серия закончится поражением.' : 'Бой будет засчитан поражением.', { size: 16, align: 'center' }).setOrigin(0.5, 0));
+    const note = inSeries && lossRule(this.mode) === 'drop' ? PVP_LOSS_WARNING :
+      inSeries ? 'Серия закончится поражением.' : 'Бой будет засчитан поражением.';
+    m.card.content.add(text(this, w / 2, 10, note, { size: 16, align: 'center', wrap: w }).setOrigin(0.5, 0));
     m.card.content.add(new Button(this, w / 2 - 105, 110, 'Остаться', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
     m.card.content.add(
       new Button(this, w / 2 + 105, 110, 'Выйти', {
@@ -1083,7 +1074,7 @@ export class BattleScene extends BaseScene {
     if (!this.paused) return;
     this.paused = false;
     this.resumedAt = this.time.now;
-    if (!this.ended) this.schedule(250);
+    if (!this.test && !this.ended && !this.playingTurn && !this.b.over) this.schedule(250);
   }
 
   private finish(surrender = false) {
@@ -1091,6 +1082,24 @@ export class BattleScene extends BaseScene {
     this.ended = true;
     this.timer?.remove();
     this.surrendered = surrender;
+    if (surrender) this.artifactFx.clear();
+    for (const sv of Object.values(this.sides)) {
+      if (sv.stunnedAt !== null) {
+        sv.stunnedAt = null;
+        this.drawStatus(sv);
+      }
+      for (const slot of sv.shownArtifacts.keys()) {
+        sv.view.setArtifactActive(slot, null);
+        sv.spentArtifacts.add(slot);
+        sv.cds[slot].setText('');
+        if (sv.activeSlot === slot) sv.activeSlot = null;
+      }
+      sv.shownArtifacts.clear();
+      sv.view.setWeaponBoosted(false);
+      sv.view.setArtifactBlockGlows(new Map());
+    }
+    this.artifactFx.setSources([]);
+    this.refreshIndicator();
     this.settle();
     // проигравший рассыпается; окно итога — когда он осыплется, с паузой
     const loser = this.b.over?.winner === 'player' ? 'enemy' : 'player';
@@ -1098,13 +1107,12 @@ export class BattleScene extends BaseScene {
     this.time.delayedCall(crumble + RESULT_PAUSE_MS[this.speed], () => this.sys.isActive() && this.showResult());
   }
 
-  /** Подвести итог боя в серии: поломки бойца, осколки, лут или потери. Один раз. */
+  /** Подвести итог боя в серии: поломки бойца, лут или потери. Один раз. */
   private settle() {
     if (this.outcome !== undefined || !this.b?.over) return;
-    // на сервер уходит не итог, а ввод игрока: артефакты и ход, на котором он сдался или вышел;
-    // бой пересчитывается тем же кодом — здесь (для окна результата) и на сервере
+    // Клиент и сервер пересчитывают бой по общим правилам. При сдаче передаётся номер хода.
     const natural = this.b.log.some((ev) => ev.t === 'end');
-    const inputs: FightInputs = { artifacts: this.artifactUses, ...(natural ? {} : { stopAfter: this.steps }) };
+    const inputs: FightInputs = natural ? {} : { stopAfter: this.steps };
     const out = resolveFight(store.state, inputs);
     if (out) store.act('finishFight', inputs);
     this.outcome = out;
@@ -1116,19 +1124,8 @@ export class BattleScene extends BaseScene {
     const win = this.b.over.winner === 'player';
     const out = this.outcome ?? null;
     const looting = win && !!out;
-    // итог закрывается только кнопками
-    const m = new Modal(this, {
-      title: looting ? undefined : 'Итог боя',
-      width: looting ? 780 : 640,
-      height: looting ? (out?.reward ? 640 : 560) : 420,
-      closable: false,
-    });
-    const body = this.add.container(0, 0);
-    m.card.content.add(body);
-    const render = () => {
-      body.removeAll(true);
-      this.resultBody(m, body, render);
-    };
+    const m = new BattleResultModal(this, { won: win, looting, seriesReward: !!out?.reward });
+    const render = () => this.resultBody(m, render);
     render();
     if (looting || out?.retry) {
       const unsub = store.subscribe(() => m.active && render());
@@ -1136,70 +1133,68 @@ export class BattleScene extends BaseScene {
     }
   }
 
-  private resultBody(m: Modal, body: Phaser.GameObjects.Container, rerender: () => void) {
+  private resultBody(m: BattleResultModal, rerender: () => void) {
     const win = this.b.over!.winner === 'player';
     const reason = this.surrendered ? 'сдача' : this.b.over!.reason === 'turns' ? `лимит ${this.b.turn} ходов — по живым кубам` : 'все кубы разбиты';
     const out = this.outcome ?? null;
     const w = m.card.innerW;
-    const by = m.card.innerH - 34;
+    const by = m.footerY;
+    const body = m.resultContent;
     const add = (o: Phaser.GameObjects.GameObject) => body.add(o);
     const p = this.b.player;
     const pend = this.rival ? store.state.pvpPending : null;
     const ratingNote = this.rival && pend ? ` · рейтинг ${pend.delta > 0 ? '+' : ''}${pend.delta} → ${Math.max(0, this.rival.myRating + pend.delta)}` : '';
-    battleResultBanner(this, body, w, 90, win, `${reason} · ходов: ${this.b.turn} · кубы бойца: ${p.aliveBlocks}/${p.blocks.length}${ratingNote}`);
-    let y = 102;
+    m.renderSummary(`${reason} · ходов: ${this.b.turn} · кубы бойца: ${p.aliveBlocks}/${p.blocks.length}${ratingNote}`);
     if (win && out) {
-      if (out.reward) y = this.rewardSection(body, w, y, out.reward);
+      const y = out.reward ? this.rewardSection(body, w, 102, out.reward) : 102;
       const bagsBottom = by - (out.reward ? 84 : 56);
       this.lootSection(body, w, y, bagsBottom - y);
       if (out.reward) {
         add(text(this, 0, bagsBottom + 8, 'Серия окончена. Все кубы и заряды зелий восстановлены. Лут забери в рюкзак до выхода.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
       }
+    } else if (out?.lostCharacter !== undefined) {
+      m.addCharacterLoss(out.lostCharacter, this.rival?.name);
     } else {
       const lines: Array<[string, string]> = [];
       if (!win && out?.retry) {
         const left = retriesLeft(store.state.arenaRun);
         lines.push(['Попытка', `Бой можно переиграть: тот же противник, боец вернётся как до боя, ничего не пропадёт. Осталось попыток: ${left} из ${seriesRetries()}.`]);
-        lines.push(['Сдаться', lossRule(this.mode) === 'keep' ? 'Серия закончится поражением; снаряжение и содержимое рюкзака останутся у бойца.' : 'Серия закончится поражением: оружие в руках и содержимое рюкзака пропадут.']);
+        lines.push(['Сдаться', 'Серия закончится поражением. Боец и всё его снаряжение сохранятся.']);
       } else if (!win && out) {
-        const names = out.lost.map((id) => (hasItem(id) ? getItem(id).name : id));
-        const keep = lossRule(this.mode) === 'keep';
-        lines.push(['Потеряно', names.length ? names.join(', ') : keep ? 'ничего — в серии с ботами при поражении всё остаётся у бойца' : 'ничего — оружия и рюкзака не было']);
-        if (this.mode === 'players') lines.push(['', `Серия с игроками закончена. Дополнительных попыток в ней нет.${this.rival ? ` ${this.rival.name} получит награду за отбитое нападение.` : ''}`]);
-        else if (!this.surrenderedRun) lines.push(['', `Попытки закончились (${seriesRetries()} из ${seriesRetries()}).`]);
+        lines.push(['Сохранено', 'Боец, его снаряжение и содержимое рюкзака.']);
+        if (this.mode === 'bots' && !this.surrenderedRun) lines.push(['', `Попытки закончились (${seriesRetries()} из ${seriesRetries()}).`]);
       } else lines.push(['', 'Бой вне серии — итог не сохраняется.']);
-      for (const [k, v] of lines) {
-        add(text(this, 0, y, k, { size: 14, weight: 700 }));
-        const t = text(this, 110, y, v, { size: 14, wrap: w - 110 });
-        add(t);
-        y += Math.max(24, t.height + 8);
-      }
+      m.addNotes(lines);
     }
     if (win && out && this.loot.length) {
       add(text(this, w / 2, by - 44, 'Незабранный лут пропадёт.', { size: 12, color: COLOR.lose }).setOrigin(0.5, 0));
     }
     if (win && out?.reward) {
-      add(new Button(this, w / 2, by, 'В меню', { width: 190, height: 50, size: 20, onClick: () => this.go(SCENE.menu) }));
+      m.addActions({ label: 'В меню', onClick: () => this.go(SCENE.menu) });
     } else if (win && out) {
-      add(
-        new Button(this, w / 2 - 105, by, 'Забрать и выйти', {
-          variant: 'success', width: 190, height: 50, size: 17,
+      m.addActions(
+        {
+          label: this.mode === 'players' ? 'Следующий соперник' : 'Следующий бой', size: 18,
+          onClick: () => this.go(SCENE.opponent, { charUid: this.data_.charUid } satisfies OpponentSceneData),
+        },
+        {
+          label: this.mode === 'players' ? 'Выйти с арены' : 'Забрать и выйти',
+          variant: this.mode === 'players' ? 'danger' : 'success', size: 17,
           onClick: () => {
+            if (this.mode === 'players') return this.leavePvpRun();
             store.act('endRun');
             this.go(SCENE.menu);
           },
-        }),
-      );
-      add(
-        new Button(this, w / 2 + 105, by, this.mode === 'players' ? 'Следующий соперник' : 'Следующий бой', {
-          width: 190, height: 50, size: 18,
-          onClick: () => this.go(SCENE.opponent, { charUid: this.data_.charUid } satisfies OpponentSceneData),
-        }),
+        },
       );
     } else if (!win && out?.retry) {
-      add(
-        new Button(this, w / 2 - 105, by, 'Сдаться', {
-          variant: 'danger', width: 190, height: 50, size: 20,
+      m.addActions(
+        {
+          label: 'Повторить бой',
+          onClick: () => this.go(SCENE.opponent, { charUid: this.data_.charUid } satisfies OpponentSceneData),
+        },
+        {
+          label: 'Сдаться', variant: 'danger',
           onClick: () => {
             const res = surrenderRun(store.state);
             if (!res || !store.act('surrenderRun')) return;
@@ -1207,27 +1202,20 @@ export class BattleScene extends BaseScene {
             this.surrenderedRun = true;
             rerender();
           },
-        }),
+        },
       );
-      add(
-        new Button(this, w / 2 + 105, by, 'Повторить бой', {
-          width: 190, height: 50, size: 20,
-          onClick: () => this.go(SCENE.opponent, { charUid: this.data_.charUid } satisfies OpponentSceneData),
-        }),
-      );
+    } else if (out?.lostCharacter !== undefined) {
+      m.addActions({ label: 'В лобби', onClick: () => this.go(SCENE.menu) });
     } else {
-      add(new Button(this, w / 2 - 105, by, out ? 'В лобби' : 'В меню', { variant: 'beige', width: 190, height: 50, size: 20, onClick: () => this.go(SCENE.menu) }));
-      add(
-        new Button(this, w / 2 + 105, by, 'Персонаж', {
-          width: 190, height: 50, size: 20,
-          onClick: () => this.go(SCENE.characters, { charUid: this.data_.charUid } satisfies CharactersSceneData),
-        }),
+      m.addActions(
+        { label: 'Персонаж', onClick: () => this.go(SCENE.characters, { charUid: this.data_.charUid } satisfies CharactersSceneData) },
+        { label: out ? 'В лобби' : 'В меню', variant: 'beige', onClick: () => this.go(SCENE.menu) },
       );
     }
   }
 
   /**
-   * Лут: ячейки врага (оружие, артефакты, рюкзак, осколки) и свой рюкзак.
+   * Лут: ячейки врага (оружие, артефакты, рюкзак, кубы) и свой рюкзак.
    * Перетащить в ячейку рюкзака — положить туда; клик — в первую подходящую. Возвращает y под секцией.
    */
   /** Награда серии — ячейками по центру под заголовком, как лут; она уже в инвентаре, ячейки только показывают. */

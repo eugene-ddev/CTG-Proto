@@ -47,12 +47,10 @@ PREFABS = {
     'Hammer': ('bp-hammer', 'weapon', 'rustyHammer'),
     'Spear': ('bp-spear', 'weapon', 'rustySpear'),
     'Knife': ('bp-knife', 'weapon', 'rustyKnife'),
-    'MagicShield': ('bp-magic-shield', 'artifact', 'magicShieldArtifact'),
     'Pouch': ('bp-pouch', 'bag', 'pouch'),
     'Rucksack': ('bp-rucksack', 'bag', 'rucksack'),
 }
 # масштаб корня префаба предмета (Prefabs/Equipment/**): у оружия 1, у щита 0.5
-PREFAB_ROOT_SCALE = {'MagicShield': 0.5}
 # категория и очки стат — из бэкенда (CTG-Backend/src/entities/Blueprints): statsPoints / кубов = очков за куб
 CHARACTERS = [
     ('bp-lobster', 'Лобстер', 'lobsterBlueprint.json', 3, 40),
@@ -61,7 +59,7 @@ CHARACTERS = [
 # Sandbox-ассет → id предмета
 SANDBOX_IDS = {
     'rustySword': 'rustySword', 'rustyAxe': 'rustyAxe', 'rustyClub': 'rustyClub', 'rustyDagger': 'rustyDagger',
-    'rustyHammer': 'rustyHammer', 'rustySpear': 'rustySpear', 'magic-shield-artifact': 'magicShieldArtifact',
+    'rustyHammer': 'rustyHammer', 'rustySpear': 'rustySpear',
 }
 # Ручные значения: в Unity их нет
 KNIFE = dict(
@@ -72,10 +70,10 @@ KNIFE = dict(
 # Схема удара оружия (battle-rework, этап 4): куда идёт урон сверх прочности куба. В Unity такого нет.
 PATTERN = {
     'rustyKnife': 'precise', 'rustyDagger': 'precise', 'rustySword': 'cleave', 'rustySpear': 'pierce',
-    'rustyAxe': 'split', 'rustyClub': 'crush', 'rustyHammer': 'crush',
+    'rustyAxe': 'split', 'rustyClub': 'crush', 'rustyHammer': 'sweep',
 }
 # Ударов за одно использование (стамина и кулдаун — один раз): кинжал бьёт дважды за ход.
-HITS = {'rustyDagger': 2}
+HITS = {'rustyDagger': 3}
 # Баланс прототипа поверх Unity (battle-rework, этапы 4–5 и 0.0.40; подобрано автопоиском по симулятору `npm run sim`):
 # оружие в обеих руках (у лобстера две руки, боты берут оружие в обе), сборки с 10/14/18 кубами главной статы;
 # у каждого оружия есть, кого оно бьёт и кому проигрывает.
@@ -83,17 +81,15 @@ BALANCE = {
     # 0.0.72: прочность куба 10 → 100, весь урон ×10. 0.0.73: остаток у precise — вглубь столбика; копьё и нож вне
     # ротации (combat.json → outOfRotation); урон подобран тюнером (npm run tune: турнир ур. 1 + бои против ботов, ~47–54%).
     'rustyKnife': dict(damage=85),                   # вне ротации
-    'rustyDagger': dict(damage=36, staminaCost=4),   # precise, 2 удара за ход
-    'rustySword': dict(damage=240),                  # cleave, кд 2
-    'rustySpear': dict(damage=155),                  # вне ротации
+    'rustyDagger': dict(damage=19, staminaCost=1),   # precise, 3 удара за ход
+    'rustySword': dict(damage=240, staminaCost=4),  # cleave, кд 2
+    'rustySpear': dict(damage=155),                  # pierce, пропускает кубы перед целью
     'rustyAxe': dict(cooldown=2, damage=223),        # split
-    'rustyClub': dict(cooldown=2, damage=220),       # crush; 0.0.77: кд 3 → 2, урон 505 → 220 (симулятор)
-    'rustyHammer': dict(cooldown=2, damage=262, staminaCost=5.5),  # crush, кд 2
-    'magicShieldArtifact': dict(damage=20),          # 0.0.72: ×10 вместе с прочностью куба
+    'rustyClub': dict(cooldown=2, damage=200),       # crush, кд 2
+    'rustyHammer': dict(cooldown=2, damage=247, staminaCost=5),  # sweep, кд 2
 }
 
 # Кулдауны, которые держим не как в Unity. Щит с кд 1 при длительности 1 ставился бы каждый ход.
-COOLDOWN_OVERRIDE = {'magicShieldArtifact': 2}
 
 
 def fixed_damage(ab):
@@ -127,19 +123,20 @@ EXTRA_RUCKSACKS = [
 # Эффекты — по таблице «Стихийные эффекты» в доке (черновые значения), длительности в ходах носителя
 # Значения горения/яда/щита — из Sandbox Arena клиента (Data/Sandbox/Effects); лёд — по доке.
 EFFECTS = {
-    'burn': dict(kind='Burn', name='Горение', damageType='Fire', duration=3, interval=1, damagePerTick=30,
-                 spreadChance=0.3, maxStacks=3, removes=['freeze']),
-    'poison': dict(kind='Poison', name='Яд', damageType='Poison', duration=5, interval=1, damagePerTick=40,
-                   statMultiplier=0.7, maxStacks=3),
-    'freeze': dict(kind='Freeze', name='Лёд', damageType='Ice', duration=2, interval=1, damagePerTick=10,
-                   durabilityMultiplier=0.5, statDisabled=True, maxStacks=1),
+    'burn': dict(kind='Burn', name='Горение', damageType='Fire', duration=3, interval=1, damagePerTick=60,
+                 maxStacks=3),
+    'poison': dict(kind='Poison', name='Яд', damageType='Poison', duration=3, interval=1, damagePerTick=40,
+                   statMultiplier=0.3, maxStacks=3),
+    'freeze': dict(kind='Freeze', name='Лёд', damageType='Ice', duration=3,
+                   durabilityCap=1, damageOnExpire=30, maxStacks=1),
     'shield': dict(kind='Shield', name='Магический щит', duration=1),
 }
 POTION_STATS = [('Armor', 'брони', 'Black'), ('Strength', 'силы', 'Red'), ('Dexterity', 'ловкости', 'Yellow'),
                 ('Intelligence', 'интеллекта', 'Blue'), ('Stamina', 'выносливости', 'Green'), ('Luck', 'удачи', 'Orange')]
 # Открытые с начала чертежи: варан и меч. Зелья и рюкзак встроены в персонажа и не собираются.
-START = dict(cubes=300, unlockAllBlueprints=False,
-             blueprints=['bp-waran', 'bp-sword'], inventory=[])
+START = dict(cubes=1000, unlockAllBlueprints=False,
+             blueprints=['bp-waran', 'bp-sword'],
+             inventory=[dict(itemId='parchment', count=2)], allItems=False, allItemsCounts={})
 
 
 def weapon_base_name(title):
@@ -189,21 +186,20 @@ def main():
 
     for prefab, (bp_id, kind, item_id) in PREFABS.items():
         # оружие и сумки — модели из tools/models.py (одинаковые кубы и призмы, собираются в жизни);
-        # у оружия три модели по уровням. Остальное (артефакт) — геометрия из Unity.
+        # у оружия три модели по уровням. Артефакты прототипа описаны в src/data/artifacts.ts.
         levels = models.weapon_levels(item_id) if item_id in models.WEAPONS else None
         blocks = levels[0] if levels else models.bag_blocks(item_id) if item_id in models.BAGS else item_blocks(items_geo[prefab])
         if kind == 'weapon' and item_id == 'rustyKnife':
             item = dict(id=item_id, kind='weapon', slot='Hand', itemLevel=1, gemSlots=0, **KNIFE)
-        elif kind in ('weapon', 'artifact'):
+        elif kind == 'weapon':
             s = sandbox[next(k for k, v in SANDBOX_IDS.items() if v == item_id)]
             ab = s['ability']
-            effects = ['shield'] if kind == 'artifact' else []
             item = dict(id=item_id, kind=kind, name=s['title'], description=s['description'],
-                        slot='Hand' if kind == 'weapon' else 'Artifact', scalingStat=STAT[s['scalingStat']],
+                        slot='Hand', scalingStat=STAT[s['scalingStat']],
                         minStatRequired=s.get('minStatRequired', 0), itemLevel=s.get('itemLevel', 1), gemSlots=s.get('gemSlotsCount', 0),
-                        ability=dict(type=['Attack', 'ProjectileAttack', 'ApplyEffect'][int(ab['type'])], cooldown=COOLDOWN_OVERRIDE.get(item_id, int(ab['cooldown'])),
+                        ability=dict(type=['Attack', 'ProjectileAttack', 'ApplyEffect'][int(ab['type'])], cooldown=int(ab['cooldown']),
                                      staminaCost=ab['staminaCost'], manaCost=ab['manaCost'], range=ab['range'],
-                                     damage=fixed_damage(ab), effects=effects))
+                                     damage=fixed_damage(ab), effects=[]))
         else:
             item = dict(id=item_id, kind='bag', **BAGS[item_id])
         if item_id in PATTERN:
@@ -220,8 +216,6 @@ def main():
         bp = dict(id=bp_id, kind=kind, name=item['name'], itemId=item_id, blocks=blocks)
         if levels:
             bp['levelBlocks'] = levels[1:]
-        if prefab in PREFAB_ROOT_SCALE:
-            bp['modelScale'] = PREFAB_ROOT_SCALE[prefab]
         blueprints.append(bp)
 
     for extra in EXTRA_RUCKSACKS:

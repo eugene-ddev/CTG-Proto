@@ -1,13 +1,23 @@
 import Phaser from 'phaser';
-import { getBlueprint, itemModel } from '../data/catalog';
+import { getBlueprint, getItem, itemModel } from '../data/catalog';
 import type { BlockGeometry, Item, PotionItem, ResourceItem } from '../data/types';
 import { STAT_COLOR } from './theme';
 import { shade } from '../render/iso';
+import { CHEST_ICON_MODEL, FIST_ICON_MODEL } from './actionIconModels';
+import { RESOURCE_ICON_MODELS } from './resourceIconModels';
 import { VoxelView } from './VoxelView';
 
 export interface PotionCharges {
   left: number;
   max: number;
+}
+
+export function fistIcon(scene: Phaser.Scene, size = 34) {
+  return new VoxelView(scene, 0, 0, { ...FIST_ICON_MODEL, width: size, height: size, maxBlockPx: size / 4 });
+}
+
+export function chestIcon(scene: Phaser.Scene, size = 44) {
+  return new VoxelView(scene, 0, 0, { ...CHEST_ICON_MODEL, width: size, height: size, maxBlockPx: size / 4 });
 }
 
 /**
@@ -20,8 +30,7 @@ export function createItemIcon(scene: Phaser.Scene, item: Item, size: number, ch
   const bp = getBlueprint(item.blueprintId);
   // перекрашиваемые блоки (жидкость зелья, камень) — цвет этого варианта
   const tint = item.kind === 'potion' || item.kind === 'gem' ? parseInt(item.tint.slice(1), 16) : undefined;
-  // у оружия модель улучшается с уровнем (data/weaponLooks.ts)
-  const model = item.kind === 'weapon' ? itemModel(item.id, item.itemLevel)?.blocks ?? bp.blocks : bp.blocks;
+  const model = 'itemLevel' in item ? itemModel(item.id, item.itemLevel)?.blocks ?? bp.blocks : bp.blocks;
   const blocks = item.kind === 'potion' && charges ? potionBlocks(model, charges) : model;
   return new VoxelView(scene, 0, 0, {
     blocks,
@@ -30,6 +39,11 @@ export function createItemIcon(scene: Phaser.Scene, item: Item, size: number, ch
     maxBlockPx: size / 4,
     colorOf: tint === undefined ? undefined : (i) => (blocks[i].tinted ? tint : undefined),
   });
+}
+
+/** Оптическая поправка для модели рюкзака с правой застёжкой в круглой кнопке. */
+export function createRucksackShortcutIcon(scene: Phaser.Scene, itemId: string) {
+  return scene.add.container(itemId === 'rucksack' ? -2 : 0, 0, [createItemIcon(scene, getItem(itemId), 35)]);
 }
 
 /** Оставить геометрию флакона из чертежа и заменить опустевшие кубы прозрачными. */
@@ -66,91 +80,26 @@ function potionIcon(scene: Phaser.Scene, item: PotionItem, size: number) {
   return g;
 }
 
-/** Значки ресурсов: изометрический куб, осколки, брусок точила, свиток пергамента. */
+/** Значки ресурсов. */
 function resourceIcon(scene: Phaser.Scene, item: ResourceItem, size: number) {
+  if (item.icon !== 'cube') {
+    const model = RESOURCE_ICON_MODELS[item.icon];
+    return new VoxelView(scene, 0, 0, { ...model, width: size, height: size, maxBlockPx: size / 4 });
+  }
   const g = scene.add.graphics();
   const c = parseInt(item.tint.slice(1), 16);
-  const ink = 0x2b1a0a;
-  const isoCube = (cx: number, cy: number, r: number, col: number) => {
-    const h = r * 0.58;
-    const top = [cx, cy - r, cx + r * 0.87, cy - r + h, cx, cy - r + 2 * h, cx - r * 0.87, cy - r + h];
-    const left = [cx - r * 0.87, cy - r + h, cx, cy - r + 2 * h, cx, cy + r, cx - r * 0.87, cy + r - h];
-    const right = [cx + r * 0.87, cy - r + h, cx, cy - r + 2 * h, cx, cy + r, cx + r * 0.87, cy + r - h];
-    const pts = (a: number[]) => [0, 2, 4, 6].map((i) => new Phaser.Math.Vector2(a[i], a[i + 1]));
-    g.fillStyle(shade(col, 1.15), 1).fillPoints(pts(top), true);
-    g.fillStyle(shade(col, 0.85), 1).fillPoints(pts(left), true);
-    g.fillStyle(shade(col, 0.65), 1).fillPoints(pts(right), true);
-    g.lineStyle(1.5, ink, 0.6);
-    for (const f of [top, left, right]) g.strokePoints(pts(f), true);
-  };
-  switch (item.icon) {
-    case 'cube':
-      isoCube(0, 2, size * 0.3, c);
-      break;
-    case 'shard': {
-      const r = size * 0.13;
-      const shard = (x: number, y: number, k: number, rot: number) => {
-        const p = [0, -1.2, 0.9, 0.3, -0.2, 1, -0.9, 0].map((v) => v * r * k);
-        const pts = [0, 2, 4, 6].map((i) => {
-          const cs = Math.cos(rot), sn = Math.sin(rot);
-          return new Phaser.Math.Vector2(x + p[i] * cs - p[i + 1] * sn, y + p[i] * sn + p[i + 1] * cs);
-        });
-        g.fillStyle(shade(c, 0.8 + k * 0.2), 1).fillPoints(pts, true);
-        g.lineStyle(1.2, ink, 0.6).strokePoints(pts, true);
-      };
-      shard(-size * 0.12, size * 0.06, 1.2, 0.3);
-      shard(size * 0.14, size * 0.1, 0.9, -0.6);
-      shard(size * 0.02, -size * 0.14, 0.8, 1.2);
-      break;
-    }
-    case 'whetstone': {
-      const w = size * 0.62, h = size * 0.22;
-      g.fillStyle(shade(c, 0.7), 1).fillRoundedRect(-w / 2, -h / 2 + h * 0.35, w, h, 4);
-      g.fillStyle(c, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 4);
-      g.fillStyle(0xffffff, 0.25).fillRect(-w / 2 + 6, -h / 2 + 3, w - 12, 3);
-      g.lineStyle(1.5, ink, 0.6).strokeRoundedRect(-w / 2, -h / 2, w, h * 1.35, 4);
-      break;
-    }
-    case 'jeweler': {
-      // ювелирный набор: шкатулка с крышкой и камнем
-      const w = size * 0.56, h = size * 0.3;
-      g.fillStyle(shade(c, 0.7), 1).fillRoundedRect(-w / 2, -h / 2 + h * 0.4, w, h, 4);
-      g.fillStyle(c, 1).fillRoundedRect(-w / 2, -h / 2, w, h * 0.55, 4);
-      g.lineStyle(1.5, ink, 0.6).strokeRoundedRect(-w / 2, -h / 2, w, h * 1.4, 4);
-      const r = size * 0.1;
-      g.fillStyle(0x1e74d0, 1).fillPoints([new Phaser.Math.Vector2(0, -h / 2 - r * 1.6), new Phaser.Math.Vector2(r, -h / 2 - r * 0.6), new Phaser.Math.Vector2(0, -h / 2 + r * 0.4), new Phaser.Math.Vector2(-r, -h / 2 - r * 0.6)], true);
-      g.lineStyle(1.2, ink, 0.7).strokePoints([new Phaser.Math.Vector2(0, -h / 2 - r * 1.6), new Phaser.Math.Vector2(r, -h / 2 - r * 0.6), new Phaser.Math.Vector2(0, -h / 2 + r * 0.4), new Phaser.Math.Vector2(-r, -h / 2 - r * 0.6)], true);
-      break;
-    }
-    case 'alchemist': {
-      const w = size * 0.56, h = size * 0.3;
-      g.fillStyle(shade(c, 0.65), 1).fillRoundedRect(-w / 2, 0, w, h, 4);
-      g.lineStyle(1.5, ink, 0.6).strokeRoundedRect(-w / 2, 0, w, h, 4);
-      for (const x of [-size * 0.13, size * 0.13]) {
-        g.fillStyle(0xd9d4c8, 1).fillRect(x - 3, -size * 0.28, 6, size * 0.16);
-        g.fillStyle(x < 0 ? 0x8e5aa8 : 0x3f9b72, 1).fillCircle(x, -size * 0.08, size * 0.11);
-        g.lineStyle(1.2, ink, 0.7).strokeCircle(x, -size * 0.08, size * 0.11);
-      }
-      break;
-    }
-    case 'leatherworker': {
-      const w = size * 0.58, h = size * 0.42;
-      g.fillStyle(c, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 5);
-      g.fillStyle(shade(c, 0.65), 1).fillRect(-w / 2, -2, w, 5);
-      g.lineStyle(1.5, ink, 0.65).strokeRoundedRect(-w / 2, -h / 2, w, h, 5);
-      g.lineStyle(2, 0xd4a640, 1).strokeCircle(0, -h / 2, size * 0.1);
-      g.lineBetween(-w / 2 + 5, h / 2 - 5, w / 2 - 5, h / 2 - 5);
-      break;
-    }
-    case 'parchment': {
-      const w = size * 0.46, h = size * 0.56;
-      g.fillStyle(c, 1).fillRect(-w / 2, -h / 2, w, h);
-      g.fillStyle(shade(c, 0.8), 1).fillRoundedRect(-w / 2 - 4, -h / 2 - 5, w + 8, 9, 4).fillRoundedRect(-w / 2 - 4, h / 2 - 4, w + 8, 9, 4);
-      g.lineStyle(1, shade(c, 0.6), 0.8);
-      for (let k = 0; k < 3; k++) g.lineBetween(-w / 2 + 6, -h / 4 + k * (h / 5), w / 2 - 6, -h / 4 + k * (h / 5));
-      g.lineStyle(1.5, ink, 0.55).strokeRect(-w / 2, -h / 2, w, h);
-      break;
-    }
-  }
+  const cy = 2;
+  const r = size * 0.3;
+  const w = r * 0.87;
+  const h = r * 0.58;
+  const top = [0, cy - r, w, cy - r + h, 0, cy - r + 2 * h, -w, cy - r + h];
+  const left = [-w, cy - r + h, 0, cy - r + 2 * h, 0, cy + r, -w, cy + r - h];
+  const right = [w, cy - r + h, 0, cy - r + 2 * h, 0, cy + r, w, cy + r - h];
+  const pts = (a: number[]) => [0, 2, 4, 6].map((i) => new Phaser.Math.Vector2(a[i], a[i + 1]));
+  g.fillStyle(shade(c, 1.15), 1).fillPoints(pts(top), true);
+  g.fillStyle(shade(c, 0.85), 1).fillPoints(pts(left), true);
+  g.fillStyle(shade(c, 0.65), 1).fillPoints(pts(right), true);
+  g.lineStyle(1.5, 0x2b1a0a, 0.6);
+  for (const f of [top, left, right]) g.strokePoints(pts(f), true);
   return g;
 }

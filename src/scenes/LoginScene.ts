@@ -2,12 +2,12 @@
 import { store, type Remote } from '../game/store';
 import { NetError, SERVER_ADDRESS, net, type PlayerView } from '../net/client';
 import { Button } from '../ui/Button';
-import { Card } from '../ui/Panel';
-import { TextField } from '../ui/TextField';
+import type { Card } from '../ui/Panel';
+import { loginForm } from '../ui/LoginForm';
 import { text } from '../ui/text';
-import { COLOR, GAME_W } from '../ui/theme';
+import { COLOR, GAME_TITLE, GAME_W } from '../ui/theme';
 import { BaseScene } from './BaseScene';
-import { SCENE } from './keys';
+import { SCENE, type CraftSceneData } from './keys';
 
 const NAME_MIN = 3;
 const NAME_MAX = 16;
@@ -30,12 +30,9 @@ export class LoginScene extends BaseScene {
   create() {
     this.busy = false;
     this.form = undefined;
-    this.setupScreen({ title: 'Cuber The Game', kicker: `ВЕРСИЯ ${__APP_VERSION__}`, back: null });
+    this.setupScreen({ title: GAME_TITLE, kicker: `ВЕРСИЯ ${__APP_VERSION__}`, back: null });
     this.status = text(this, GAME_W / 2, 560, '', { size: 15, color: COLOR.light, wrap: 760, align: 'center' }).setOrigin(0.5, 0);
     text(this, GAME_W / 2, 690, `сервер ${SERVER_ADDRESS}${net.profile ? ` · профиль ${net.profile}` : ''}`, { kind: 'mono', size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
-    new Button(this, 85, 686, 'UI-кит', {
-      variant: 'beige', width: 132, height: 42, size: 18, onClick: () => this.go(SCENE.uiKit, { back: SCENE.login }),
-    });
     if (net.hasSavedLogin) void this.enter();
     else this.showForm();
   }
@@ -43,22 +40,11 @@ export class LoginScene extends BaseScene {
   /** Форма нового игрока: имя и «Войти». */
   private showForm() {
     if (this.form) return;
-    const card = new Card(this, GAME_W / 2 - 220, 250, 440, 270, { title: 'Новый игрок' });
-    this.form = card;
-    const c = card.content;
-    const w = card.innerW;
-    c.add(text(this, 0, 4, 'ИМЯ ИГРОКА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    let name = '';
-    const submit = () => {
+    this.form = loginForm(this, GAME_W / 2 - 246, 220, NAME_MAX, (name) => {
       const value = name.trim();
       if (value.length < NAME_MIN) return this.say(`Имя — от ${NAME_MIN} до ${NAME_MAX} символов.`, true);
       void this.enter(value);
-    };
-    const field = new TextField(this, 0, 24, { width: w, maxLength: NAME_MAX, placeholder: 'Как тебя зовут', onChange: (v) => (name = v), onSubmit: submit });
-    c.add(field);
-    c.add(text(this, 0, 76, 'Имя видят другие игроки — в списке соперников и в таблице лидеров.', { size: 12, color: COLOR.inkQuiet, wrap: w }));
-    c.add(new Button(this, w / 2, 150, 'Войти', { width: w, height: 52, size: 22, onClick: submit }));
-    field.focus();
+    }, true);
   }
 
   private say(message: string, error = false) {
@@ -83,6 +69,7 @@ export class LoginScene extends BaseScene {
       return;
     }
     store.hydrate(view, remote);
-    this.go(SCENE.menu);
+    if (name !== undefined) this.go(SCENE.craft, { blueprintId: 'bp-waran' } satisfies CraftSceneData);
+    else this.go(SCENE.menu);
   }
 }

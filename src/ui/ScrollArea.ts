@@ -6,16 +6,20 @@ const BAR_W = 4;
 const BAR_GAP = 8;
 
 /** Скрытое за краем области не должно ловить клики (кнопки внутри контейнеров — тоже). */
-function setInputEnabled(o: Phaser.GameObjects.GameObject, on: boolean) {
-  if (o.input) o.input.enabled = on;
-  if (o instanceof Phaser.GameObjects.Container) for (const c of o.list) setInputEnabled(c, on);
+function setInputEnabled(o: Phaser.GameObjects.GameObject, on: boolean, viewport?: Phaser.Geom.Rectangle) {
+  if (o.input) {
+    const bounded = o as Phaser.GameObjects.GameObject & { getBounds?: () => Phaser.Geom.Rectangle };
+    const bounds = viewport && bounded.getBounds?.();
+    o.input.enabled = on && (!bounds || Phaser.Geom.Rectangle.ContainsRect(viewport!, bounds));
+  }
+  if (o instanceof Phaser.GameObjects.Container) for (const c of o.list) setInputEnabled(c, on, viewport);
 }
 const WHEEL_K = 0.5;
 
 /**
  * Область с вертикальной прокруткой колесом мыши (и перетаскиванием ползунка справа).
- * Масок нет (в Phaser 4 это фильтры): всё, что не помещается в окно целиком, просто скрыто,
- * поэтому содержимое собирается из невысоких кусков — строк; длинный текст — addLines (по строке на объект).
+ * По умолчанию скрывает строки, не поместившиеся целиком. Для крупных виджетов clipEdges
+ * обрезает по краям окна в WebGL, в Canvas используется построчное скрытие.
  * Левый верхний угол в (x, y), окно w × h. Дети — в `content`; после наполнения — layout().
  */
 export class ScrollArea extends Phaser.GameObjects.Container {
@@ -25,15 +29,27 @@ export class ScrollArea extends Phaser.GameObjects.Container {
   private readonly bar: Phaser.GameObjects.Graphics;
   private readonly knob: Phaser.GameObjects.Zone;
   private dragY0: number | null = null;
+  private readonly clipEdges: boolean;
 
-  constructor(scene: Phaser.Scene, x: number, y: number, readonly w: number, readonly h: number) {
+  constructor(scene: Phaser.Scene, x: number, y: number, readonly w: number, readonly h: number, clipEdges = false) {
     super(scene, x, y);
     this.content = scene.add.container(0, 0);
     this.bar = scene.add.graphics();
     this.knob = scene.add.zone(w + BAR_GAP + BAR_W / 2, 0, 14, 10).setOrigin(0.5, 0).setInteractive({ useHandCursor: true, draggable: true });
     this.add([this.content, this.bar, this.knob]);
+    this.clipEdges = clipEdges && scene.game.renderer.type === Phaser.WEBGL;
+    if (this.clipEdges) {
+      const mask = scene.add.rectangle(x, y, w, h, 0xffffff).setOrigin(0).removeFromDisplayList();
+      const filter = this.content.enableFilters().filters!.external.addMask(mask);
+      filter.autoUpdate = false;
+      this.once(Phaser.GameObjects.Events.DESTROY, () => mask.destroy());
+    }
     const onWheel = (p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {
-      if (this.active && this.visible && this.hitsPointer(p)) this.scrollBy(dy * WHEEL_K);
+      if (!this.active || !this.visible || !this.hitsPointer(p)) return;
+      for (let parent = this.parentContainer; parent; parent = parent.parentContainer) {
+        if (parent instanceof ScrollArea && parent.clipEdges) return;
+      }
+      this.scrollBy(dy * WHEEL_K);
     };
     scene.input.on('wheel', onWheel);
     this.once(Phaser.GameObjects.Events.DESTROY, () => scene.input.off('wheel', onWheel));
@@ -106,12 +122,16 @@ export class ScrollArea extends Phaser.GameObjects.Container {
   }
 
   private cull() {
+    const { tx, ty } = this.getWorldTransformMatrix();
+    const viewport = this.clipEdges ? new Phaser.Geom.Rectangle(tx, ty, this.w, this.h) : undefined;
     for (const c of this.content.list) {
       const r = this.localRect(c as Phaser.GameObjects.GameObject);
       if (!r) continue;
-      const v = r.top >= this.offset - 1 && r.bottom <= this.offset + this.h + 1;
+      const v = this.clipEdges
+        ? r.bottom > this.offset && r.top < this.offset + this.h
+        : r.top >= this.offset - 1 && r.bottom <= this.offset + this.h + 1;
       (c as unknown as Phaser.GameObjects.Components.Visible).setVisible(v);
-      setInputEnabled(c as Phaser.GameObjects.GameObject, v);
+      setInputEnabled(c as Phaser.GameObjects.GameObject, v, viewport);
     }
   }
 
@@ -126,8 +146,8 @@ export class ScrollArea extends Phaser.GameObjects.Container {
     if (!over) return;
     const kh = this.knobH();
     const ky = (this.offset / this.maxOffset()) * (this.h - kh);
-    g.fillStyle(0x4a2a12, 0.15).fillRoundedRect(this.w + BAR_GAP, 0, BAR_W, this.h, 2);
-    g.fillStyle(0x4a2a12, 0.6).fillRoundedRect(this.w + BAR_GAP, ky, BAR_W, kh, 2);
+    g.fillStyle(this.clipEdges ? 0xdbc4a2 : 0x4a2a12, this.clipEdges ? 0.2 : 0.15).fillRoundedRect(this.w + BAR_GAP, 0, BAR_W, this.h, 2);
+    g.fillStyle(this.clipEdges ? 0xc89b54 : 0x4a2a12, this.clipEdges ? 0.85 : 0.6).fillRoundedRect(this.w + BAR_GAP, ky, BAR_W, kh, 2);
     this.knob.setPosition(this.w + BAR_GAP + BAR_W / 2, ky).setSize(14, kh);
     if (this.knob.input) this.knob.input.hitArea.setTo(0, 0, 14, kh);
   }

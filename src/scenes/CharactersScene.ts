@@ -1,3 +1,7 @@
+import { characterTile } from '../ui/CharacterTile';
+import { CHARACTER_SHORTCUT_SIZE, characterPotionButton, characterRucksackButton, characterSettingsButton } from '../ui/CharacterShortcuts';
+import { addFighterButton } from '../ui/IconControls';
+import { RUCKSACK_EQUIPMENT_SLOT_SIZE, rucksackDetails, rucksackEquipmentRow, rucksackWidget } from '../ui/RucksackPanel';
 import Phaser from 'phaser';
 import { PRESET_MISS_LABEL, PRESET_SLOTS, applyPreset, matchesPreset, presetsOf, type PresetReport } from '../core/preset';
 import { ScrollArea } from '../ui/ScrollArea';
@@ -11,10 +15,11 @@ import { BaseScene } from './BaseScene';
 import { SCENE, type CharactersSceneData, type CraftSceneData } from './keys';
 import { editLocked } from '../core/edit';
 import { COMBAT, getBlueprint, getItem, hasItem } from '../data/catalog';
-import { NAME_MAX, bagAccepts, bagSlots, characterRefund, characterStats, requirementGap, rucksackItemId, slotAccepts, slotDamage, slotLabel, moveEquipped, moveInBag, validName, type CharacterStats, type SlotRef } from '../core/character';
+import { NAME_MAX, artifactSettingsOf, bagAccepts, bagSlots, characterRefund, characterStats, requirementGap, rucksackItemId, slotAccepts, slotDamage, slotLabel, moveEquipped, moveInBag, validName, type CharacterStats, type SlotRef } from '../core/character';
 import { potionItemOf, type CharacterState, type PlayerState } from '../core/state';
-import type { BlueprintKind, CharacterBlueprint, Item, Stat } from '../data/types';
-import { STAT_LABEL_GEN, itemRows } from '../data/labels';
+import { ARTIFACT_TRIGGERS, STATS, type ArtifactSettings, type BlueprintKind, type CharacterBlueprint, type Item, type Stat } from '../data/types';
+import { ARTIFACT_TRIGGER_LABEL, STAT_LABEL, STAT_LABEL_GEN, itemDescription, itemRows } from '../data/labels';
+import { ARTIFACT_MANA_COST } from '../data/artifacts';
 import { skinColorOf, skinPatternOf } from '../data/skins';
 import { Store, store } from '../game/store';
 import { characterPreviewState } from '../game/characterPreviewState';
@@ -22,37 +27,27 @@ import { cellInfo, gemInfo, potionUpgradeInfo, rucksackUpgradeInfo, upgradeInfo,
 import { openGemPicker } from '../ui/GemPicker';
 import { fillCharacterInfo } from '../ui/CharacterInfo';
 import { Button } from '../ui/Button';
+import { closeIconButton, type CloseButtonStyle } from '../ui/CloseIconButton';
 import { createItemIcon } from '../ui/ItemIcon';
+import { openItemPicker, type ItemPickerEntry } from '../ui/ItemPicker';
 import { Modal } from '../ui/Modal';
 import { openRucksack } from '../ui/RucksackModal';
-import { LOBBY_REGEN_MS, activeCharacter, fullRegenIn, equipFromBag, inRun, nextRegenIn, repairCost, stowToBagCell } from '../core/arena';
-
-/** Слоты артефактов пока скрыты в интерфейсе: артефакты не проработаны (боты — без маны). */
-export const HIDE_ARTIFACT_SLOTS = true;
-/** Ячеек рюкзака в ряду на экране персонажа. */
-const BAG_PER_ROW = 6;
-
-/** «45 С», «3 МИН 05 С», «1 Ч 02 МИН». */
-const duration = (ms: number) => {
-  const t = Math.ceil(ms / 1000);
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
-  if (h) return `${h} Ч ${String(m).padStart(2, '0')} МИН`;
-  if (m) return `${m} МИН ${String(sec).padStart(2, '0')} С`;
-  return `${sec} С`;
-};
-import { Card, dottedLine, panel } from '../ui/Panel';
+import { LOBBY_REGEN_MS, activeCharacter, equipFromBag, inRun, nextRegenIn, repairCost, stowToBagCell } from '../core/arena';
+import { Card, dottedLine, panelHitArea } from '../ui/Panel';
+import { panelHeading } from '../ui/PanelHeading';
 import { Pager } from '../ui/Pager';
-import { potionBelt, potionBeltHeight } from '../ui/PotionBelt';
 import { Slot } from '../ui/Slot';
 import { TextField } from '../ui/TextField';
 import { text } from '../ui/text';
 import { WOOD_COLOR as COLOR, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { Tooltip, attachTooltip, type TooltipContent } from '../ui/Tooltip';
 import { withUpgrade } from '../ui/upgradeTip';
-import { VoxelView } from '../ui/VoxelView';
-import { modelView, type ModelView } from '../ui/modelView';
+import { modelView } from '../ui/modelView';
 
 const SELECTED_KEY = 'characters.selected';
+const STAGE_W = 696;
+const STAGE_H = 560;
+const STAGE_CX = STAGE_W / 2;
 /** Поворот модели на экране персонажа, градусы (как стрелка «вправо» в сборке — rotateBy(1)). */
 const MODEL_YAW = 180;
 
@@ -72,15 +67,14 @@ interface Gear {
 
 const fmt1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1).replace('.0', '');
 
-/**
- * Одно окно: слева персонажи, справа карточка выбранного — снаряжение, имя, статы.
- * Персонаж появляется сразу после крафта по чертежу, отдельной «сборки» нет.
- */
+/** Список бойцов, сцена с моделью и детали текущего выбора. */
 export class CharactersScene extends BaseScene {
   private list!: Card;
   private right!: Card;
   private listRows!: Phaser.GameObjects.Container;
   private body!: Phaser.GameObjects.Container;
+  private details!: Phaser.GameObjects.Container;
+  private bagOpen = false;
   /** uid выбранного персонажа; null — персонажей нет. */
   private selected: string | null = null;
   private listPage = 0;
@@ -109,18 +103,21 @@ export class CharactersScene extends BaseScene {
   create() {
     this.listPage = 0;
     this.sel = null;
+    this.bagOpen = false;
+    this.presetSel = 0;
     const preview = this.previewBack !== undefined;
     this.setupScreen({
-      title: 'Персонажи', subtitle: 'Снаряжение и имя', tab: 'characters', preview,
-      ...(preview ? { back: SCENE.uiKit, backData: { back: this.previewBack } } : {}),
+      title: 'Персонаж', tab: 'characters', preview,
+      ...(preview ? { back: SCENE.uiKit, backData: { back: this.previewBack, tab: 'widgets' } } : {}),
     });
 
-    this.list = new Card(this, 40, 146, 360, 560, { title: 'Мои бойцы' });
+    this.list = new Card(this, 28, 122, 172, STAGE_H, { variant: 'framedParchment', padding: 21 });
     this.listRows = this.add.container(0, 0);
     this.list.content.add(this.listRows);
-    this.right = new Card(this, 416, 146, 824, 560, { title: 'Персонаж' });
-    this.body = this.add.container(0, 0);
-    this.right.content.add(this.body);
+    this.body = new Card(this, 212, 122, STAGE_W, STAGE_H, { padding: 0 }).content;
+    this.right = new Card(this, 920, 122, 332, STAGE_H, { variant: 'framedParchment', padding: 28 });
+    this.details = this.add.container(0, 0);
+    this.right.content.add(this.details);
 
     // по умолчанию — активный боец (закреплён вверху списка); после сборки — свежесобранный
     const want = this.pendingChar ?? activeCharacter(this.playerStore.state)?.uid;
@@ -138,6 +135,7 @@ export class CharactersScene extends BaseScene {
   private select(uid: string) {
     if (uid !== this.selected) {
       this.sel = null;
+      this.bagOpen = false;
       const c = this.playerStore.state.characters.find((x) => x.uid === uid);
       this.presetSel = c ? this.matchingPreset(c) : 0;
     }
@@ -148,7 +146,13 @@ export class CharactersScene extends BaseScene {
 
   private render(s: PlayerState) {
     // выбранный мог быть разобран
-    if (!this.selected || !s.characters.some((c) => c.uid === this.selected)) this.selected = s.characters[0]?.uid ?? null;
+    if (!this.selected || !s.characters.some((c) => c.uid === this.selected)) {
+      this.selected = s.characters[0]?.uid ?? null;
+      this.sel = null;
+      this.bagOpen = false;
+      this.presetSel = this.selected ? this.matchingPreset(s.characters[0]) : 0;
+      if (!this.previewBack) this.registry.set(SELECTED_KEY, this.selected);
+    }
     this.renderList(s);
     this.renderRight(s);
   }
@@ -158,64 +162,26 @@ export class CharactersScene extends BaseScene {
   private renderList(s: PlayerState) {
     this.listRows.removeAll(true);
     const w = this.list.innerW;
-    this.listRows.add(
-      new Button(this, w / 2, 22, '+ Новый персонаж', {
-        variant: 'beige',
-        width: w,
-        height: 44,
-        size: 18,
-        onClick: () => this.toBlueprints('character'),
-      }).setEnabled(!this.previewBack),
-    );
-    this.listRows.add(text(this, w / 2, 50, 'Персонаж собирается по чертежу', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    let y = 76;
-    this.listRows.add(text(this, 0, y, `ПЕРСОНАЖИ · ${s.characters.length}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    y += 22;
-    if (!s.characters.length) {
-      this.listRows.add(text(this, 0, y, 'Пока никого. Собери первого в «Чертежах».', { size: 14, color: COLOR.inkQuiet, wrap: w }));
-      return;
-    }
-    // активный боец закреплён вверху (зелёная галочка), остальные — постранично под ним
+    const h = this.list.innerH;
+    this.listRows.add(panelHeading(this, w / 2, 10, 'Мои бойцы', { align: 'center', compact: true, width: w }));
+    this.listRows.add(dottedLine(this, 0, 27, w));
+    this.listRows.add(addFighterButton(this, w / 2, h - 24, w, () => this.toBlueprints('character'))
+      .setEnabled(!this.previewBack));
+
     const { active, rest } = this.listOrder(s);
     const per = LIST_PAGE - (active ? 1 : 0);
     const pages = Math.max(1, Math.ceil(rest.length / per));
     this.listPage = Math.min(this.listPage, pages - 1);
     const shown = [...(active ? [active] : []), ...rest.slice(this.listPage * per, (this.listPage + 1) * per)];
-    for (const c of shown) {
+    shown.forEach((c, i) => {
       const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
-      const selected = this.selected === c.uid;
-      const row = this.add.container(0, y);
-      row.add(panel(this, 0, 0, w, 66, selected ? 'light' : 'beige'));
-      if (selected) row.add(this.add.graphics().lineStyle(3, 0x4a2a12, 1).strokeRoundedRect(1, 1, w - 2, 64, 8));
-      // превью целиком; разбитые кубы — значок ремонта (в лобби чинятся сами, в серии арены — нет)
-      row.add(new VoxelView(this, 40, 33, { blocks: bp.blocks, width: 64, height: 52, maxBlockPx: 8, yaw: MODEL_YAW, colorOf: (i) => skinColorOf(c.blueprintId, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]], pattern: skinPatternOf(c.blueprintId, c.skinId) }));
-      if (c.brokenBlocks.length) {
-        const repairing = !inRun(s, c.uid);
-        const badge = this.add.container(66, 12);
-        badge.add(this.add.circle(0, 0, 11, repairing ? 0x3f7a2a : 0x8a2a1e, 1).setStrokeStyle(2, 0x2b1a0a, 0.9));
-        badge.add(text(this, 0, 1, '🔧', { size: 12 }).setOrigin(0.5));
-        if (repairing) this.tweens.add({ targets: badge, angle: { from: -12, to: 12 }, duration: 500, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-        row.add(badge);
-      }
-      if (c === active) {
-        const check = this.add.container(w - 22, 33);
-        check.add(this.add.circle(0, 0, 13, 0x3fa535, 1).setStrokeStyle(2, 0x1f4a12, 0.9));
-        check.add(text(this, 0, 0, '✓', { kind: 'mono', size: 17, weight: 700, color: '#ffffff' }).setOrigin(0.5));
-        row.add(check);
-      }
-      row.add(text(this, 82, 10, c.name, { kind: 'display', size: 19 }));
-      const gear = c.equipment.filter(Boolean).length;
-      row.add(text(this, 82, 33, `${bp.name} · ${c.blockStats.length - c.brokenBlocks.length}/${c.blockStats.length} куб. · снаряжение ${gear}`, {
-        size: 12, color: COLOR.inkQuiet, wrap: w - 82 - (c === active ? 42 : 10),
+      this.listRows.add(characterTile(this, 0, 38 + i * 95, w, {
+        name: c.name, blueprintId: c.blueprintId, skinId: c.skinId, blocks: bp.blocks, blockStats: c.blockStats,
+        yaw: MODEL_YAW, active: c === active, selected: this.selected === c.uid, onSelect: () => this.select(c.uid),
       }));
-      const hit = this.add.zone(0, 0, w, 66).setOrigin(0).setInteractive({ useHandCursor: true }).on('pointerup', () => !isDragRelease(this) && this.select(c.uid));
-      if (c === active) attachTooltip(hit, () => ({ title: `${c.name} · активный`, note: 'Этот боец идёт в бой с главного экрана.' }));
-      row.add(hit);
-      this.listRows.add(row);
-      y += 74;
-    }
+    });
     if (pages > 1) {
-      const pager = new Pager(this, w / 2, this.list.innerH - 14, (p) => {
+      const pager = new Pager(this, w / 2, h - 73, (p) => {
         this.listPage = p;
         this.renderList(this.playerStore.state);
       });
@@ -233,175 +199,112 @@ export class CharactersScene extends BaseScene {
   // ───────────── правая панель ─────────────
 
   private renderRight(s: PlayerState) {
-    Tooltip.for(this).hide(); // объект под курсором пересоздаётся — старая подсказка устарела
+    Tooltip.for(this).hide();
     this.body.removeAll(true);
+    this.details.removeAll(true);
     const c = s.characters.find((x) => x.uid === this.selected);
     if (!c) return this.renderEmpty();
     this.renderCharacter(c);
   }
 
   private renderEmpty() {
-    const w = this.right.innerW;
-    const h = this.right.innerH;
-    this.body.add(text(this, w / 2, h / 2 - 50, 'Персонажей пока нет.\nПерсонаж собирается по чертежу — статы кубов задаются там же.\nПосле сборки он сразу появится здесь: останется надеть снаряжение и дать имя.', { size: 16, color: COLOR.inkQuiet, align: 'center', wrap: 560 }).setOrigin(0.5));
-    this.body.add(
-      new Button(this, w / 2, h / 2 + 50, 'К чертежам', {
-        width: 240,
-        height: 52,
-        onClick: () => this.toBlueprints('character'),
-      }).setEnabled(!this.previewBack),
-    );
+    this.body.add(text(this, STAGE_CX, 220, 'Персонажей пока нет', {
+      kind: 'display', size: 34, color: COLOR.ink,
+    }).setOrigin(0.5));
+    this.body.add(new Button(this, STAGE_CX, 277, 'К чертежам', {
+      width: 210, height: 48, onClick: () => this.toBlueprints('character'),
+    }).setEnabled(!this.previewBack));
+    this.detailHeader('Характеристики');
   }
 
-  /** Карточка готового персонажа: снаряжение меняется сразу, статы — нет. */
   private renderCharacter(c: CharacterState) {
     const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
     const stats = characterStats(bp, c.blockStats, c.brokenBlocks);
-    const itemOf = (it: { itemId: string; level?: number } | null) => (it && hasItem(it.itemId) ? resolveItem(it) : null);
-    const gear: Gear = { charUid: c.uid, bp, stats, itemAt: (slot) => slot === 'rucksack' ? getItem(rucksackItemId(c)) : itemOf(c.equipment[slot] ?? null) };
-    // выбранная ячейка опустела (сняли, выпили) — снова сведения о бойце
-    if (this.sel && !this.selItem(c, gear) && this.sel.kind !== 'preset') this.sel = null;
-    // клик по пустому месту карточки — сбросить выбор (зона под всем остальным)
-    const bg = this.add.zone(0, 0, this.right.innerW, this.right.innerH).setOrigin(0).setInteractive();
-    bg.on('pointerup', () => {
-      if (isDragRelease(this) || !this.sel) return;
-      this.sel = null;
-      this.render(this.playerStore.state);
-    });
-    this.body.add(bg);
-    const head = text(this, 0, 0, '', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 });
-    // боец в серии: разбитые кубы сами не чинятся — красным сразу за шапкой
-    const noRegen = text(this, 0, 0, '', { size: 12, color: COLOR.lose, letterSpacing: 1 });
-    this.body.add([head, noRegen]);
-    // шапка: в серии арены — номер боя; разбитые кубы — когда починится следующий и когда все
-    const headText = () => {
-      const st = this.playerStore.state;
-      const cur = st.characters.find((x) => x.uid === c.uid) ?? c;
-      const parts = [`${bp.name.toUpperCase()} · КАТЕГОРИЯ ${bp.category}`];
-      const arena = st.arenaRun?.charUid === c.uid;
-      if (arena) parts.push(`НА АРЕНЕ · БОЙ ${st.arenaRun!.fight}`);
-      if (cur.brokenBlocks.length) {
-        const now = this.playerStore.now();
-        const t = nextRegenIn(st, cur, now);
-        const all = fullRegenIn(st, cur, now);
-        // на арене кубы сами не чинятся — только зельем
-        const when = arena ? '' : `${t !== null ? ` · КУБ ЧЕРЕЗ ${duration(t)}` : ''}${all !== null && cur.brokenBlocks.length > 1 ? ` · ВСЕ ЧЕРЕЗ ${duration(all)}` : ''}`;
-        parts.push(`РАЗБИТО ${cur.brokenBlocks.length}${when}`);
-      }
-      head.setText(parts.join(' · '));
-      noRegen.setText(arena && cur.brokenBlocks.length ? ' · НЕ ЧИНЯТСЯ, ПОКА НА АРЕНЕ' : '').setX(head.width);
+    const gear: Gear = {
+      charUid: c.uid, bp, stats,
+      itemAt: (slot) => {
+        if (slot === 'rucksack') return getItem(rucksackItemId(c));
+        const entry = c.equipment[slot];
+        return entry && hasItem(entry.itemId) ? resolveItem(entry) : null;
+      },
     };
-    headText();
-    const tick = this.time.addEvent({ delay: 1000, loop: true, callback: headText });
-    head.once(Phaser.GameObjects.Events.DESTROY, () => tick.remove());
-    const view = this.renderModelColumn(bp, c.blockStats, c.brokenBlocks, c.name, undefined, (v) => {
-      if (validName(v) && validName(v) !== c.name) this.playerStore.act('renameCharacter', c.uid, v);
-    }, c.skinId);
-    // куб, который чинится в лобби сейчас: обводка и кольцо прогресса
-    view.setFocusBlock(() => {
-      const st = this.playerStore.state;
-      const cur = st.characters.find((x) => x.uid === c.uid);
-      const t = cur ? nextRegenIn(st, cur, this.playerStore.now()) : null;
-      return cur && t !== null ? { index: cur.brokenBlocks[0], progress: 1 - t / LOBBY_REGEN_MS } : null;
+    const reset = panelHitArea(this, STAGE_W, STAGE_H);
+    reset.on('pointerup', () => {
+      if (!this.sel || isDragRelease(this)) return;
+      this.sel = null;
+      this.renderRight(this.playerStore.state);
     });
-    // под именем: «Сделать активным» (если не активный), «Изменить персонажа», «Разобрать»
-    let by = 332;
-    if (activeCharacter(this.playerStore.state)?.uid !== c.uid) {
-      const run = this.playerStore.state.arenaRun;
-      const mk = new Button(this, 110, by, 'Сделать активным', {
-        width: 220, height: 40, size: 17,
-        onClick: () => this.playerStore.act('setActiveCharacter', c.uid),
-      }).setEnabled(!run);
-      attachTooltip(mk.hit, () => ({ title: 'Сделать активным', note: run ? 'Идёт серия арены другим бойцом — сменить нельзя, пока она не кончится.' : 'Этот боец пойдёт в бой с главного экрана и встанет вверху списка.' }));
-      this.body.add(mk);
-      by += 50;
-    }
-    this.renderEditButton(c, view, by);
-    this.renderRepairAll(c);
-    this.renderGear(c, gear);
+    this.body.add(reset);
+    this.renderCharacterHeader(c);
+    if (this.bagOpen) this.renderBag(c, gear);
+    else this.renderFighter(c, gear);
     this.renderInfo(c, gear);
-    const refund = characterRefund(c);
-    this.body.add(new Button(this, 110, by + 50, 'Разобрать', { variant: 'danger', width: 220, height: 40, size: 17, onClick: () => this.confirmCharacterDisassembly(c, refund) }));
   }
 
-  /** Пояс над пресетами: ячейки размером с ячейки рюкзака, клик — сведения и прокачка справа. */
-  private renderPotions(c: CharacterState, x: number, y: number, compact: boolean) {
-    const size = compact ? 32 : 40;
-    const gap = 4;
-    this.body.add(text(this, x, y, 'ЗЕЛЬЯ', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    this.body.add(potionBelt(this, c, x, y + 22, undefined, {
-      size,
-      gap,
-      selected: this.sel?.kind === 'potion' ? this.sel.stat : null,
-      onSelect: (stat) => this.toggleSel({ kind: 'potion', stat }),
-    }));
-    return potionBeltHeight(size) + (compact ? 22 : 30);
+  private renderCharacterHeader(c: CharacterState) {
+    const name = text(this, STAGE_CX, 36, c.name, {
+      kind: 'display', size: 44, color: COLOR.ink,
+    }).setOrigin(0.5, 0);
+    name.setScale(Math.min(1, (STAGE_W - 180) / name.width));
+    const shortcutInset = 56;
+    const bag = characterRucksackButton(this, shortcutInset, 51, rucksackItemId(c),
+      this.bagOpen || sameSel(this.sel, { kind: 'slot', ref: 'rucksack' }),
+      () => this.toggleSel({ kind: 'slot', ref: 'rucksack' }), () => this.setBagOpen(true));
+    const settings = characterSettingsButton(this, STAGE_W - shortcutInset, 51, () => this.openSettings(c.uid));
+    this.body.add([name, bag, settings]);
   }
 
-  /** Левая колонка: модель в цветах стат со слотами, имя, сведения о чертеже. */
-  private renderModelColumn(bp: CharacterBlueprint, blockStats: readonly Stat[], broken: readonly number[], name: string, onChange?: (v: string) => void, onBlur?: (v: string) => void, skinId?: string) {
-    const view = modelView(this, 110, 124, {
-      blocks: bp.blocks,
-      width: 220,
-      height: 196,
-      maxBlockPx: 30,
-      interactive: true,
-      rotatable: false,
-      yaw: MODEL_YAW, // повёрнут на 180° вправо (решение Евгения); стрелки «перёд» нет
-      colorOf: (i) => skinColorOf(bp.id, skinId, i) ?? STAT_COLOR[blockStats[i]],
-      pattern: skinPatternOf(bp.id, skinId),
-      lookOf: broken.length ? (i) => (broken.includes(i) ? 'ghost' : 'solid') : undefined,
-      // разбитый куб — силуэт цвета своей статы
-      ghostColor: (i) => skinColorOf(bp.id, skinId, i) ?? STAT_COLOR[blockStats[i]],
+  private renderFighter(c: CharacterState, gear: Gear) {
+    const { bp } = gear;
+    const view = modelView(this, STAGE_CX, c.brokenBlocks.length ? 287 : 293, {
+      blocks: bp.blocks, width: 340, height: 195, maxBlockPx: 39, yaw: MODEL_YAW, pedestal: true,
+      interactive: !!c.brokenBlocks.length, rotatable: false,
+      colorOf: (i) => skinColorOf(bp.id, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]],
+      pattern: skinPatternOf(bp.id, c.skinId),
+      lookOf: (i) => (c.brokenBlocks.includes(i) ? 'ghost' : 'solid'),
+      ghostColor: (i) => skinColorOf(bp.id, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]],
     });
-    this.body.add(view);
-    if (broken.length) this.body.add(text(this, 110, 226, 'Клик по разбитому кубу — починить зельем', { size: 11, color: COLOR.ink }).setOrigin(0.5, 0));
-    this.body.add(text(this, 0, 252, 'ИМЯ', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    const field = new TextField(this, 0, 270, { width: 220, value: name, maxLength: NAME_MAX, placeholder: 'Имя бойца', onChange, onBlur });
-    this.body.add(field);
-    return view;
-  }
-
-  /** «Починить всё» за кубы — по цене флаконов; на арене нельзя (там чинят встроенные зелья). */
-  private renderRepairAll(c: CharacterState) {
-    if (!c.brokenBlocks.length) return;
-    const cost = repairCost(c);
-    const arena = this.playerStore.state.arenaRun?.charUid === c.uid;
-    const btn = new Button(this, 165, 258, `Починить · ${cost} куб.`, {
-      variant: 'beige', width: 112, height: 26, size: 11,
-      onClick: () => this.playerStore.act('repairAll', c.uid),
+    view.setFocusBlock(() => {
+      const cur = this.playerStore.state.characters.find((x) => x.uid === c.uid);
+      const time = cur ? nextRegenIn(this.playerStore.state, cur, this.playerStore.now()) : null;
+      return cur && time !== null ? { index: cur.brokenBlocks[0], progress: 1 - time / LOBBY_REGEN_MS } : null;
     });
-    btn.setEnabled(!arena && cubeCount(this.playerStore.state) >= cost);
-    attachTooltip(btn.hit, () => ({
-      title: 'Починить всё за кубы',
-      rows: [['Разбито', String(c.brokenBlocks.length)], ['Цена', `${cost} куб.`], ['Есть', `${cubeCount(this.playerStore.state)} куб.`]],
-      note: arena ? 'На арене кубы чинятся только встроенными зельями.' : 'Цена — по моделям флаконов: малый чинит 3 куба, большой — 5; берётся самый дешёвый набор.',
-    }));
-    this.body.add(btn);
-  }
-
-  /**
-   * «Изменить персонажа» — вид сборки по чертежу с его кубами: перекрасить, убрать, поставить (руками или ползунками);
-   * кубы списываются при подтверждении. Клик по разбитому кубу модели здесь — починка зельем.
-   */
-  private renderEditButton(c: CharacterState, view: ModelView, y: number) {
-    const locked = editLocked(this.playerStore.state, c.uid);
-    const btn = new Button(this, 110, y, 'Изменить персонажа', {
-      variant: 'beige', width: 220, height: 40, size: 17,
-      onClick: () => this.go(SCENE.craft, { blueprintId: c.blueprintId, editCharUid: c.uid } satisfies CraftSceneData),
-    });
-    btn.setEnabled(!locked && !this.previewBack);
-    attachTooltip(btn.hit, () => ({
-      title: 'Изменить персонажа',
-      note: this.previewBack ? 'Редактор кубов открывается в игре.' : locked
-        ? 'Во время серии арены менять кубы нельзя.'
-        : 'Откроется сборка по чертежу с кубами бойца: перекрась, убери или поставь кубы — руками или ползунками. Кубы спишутся при подтверждении: 1 за каждый изменённый.',
-    }));
-    this.body.add(btn);
     view.on('blockclick', (i: number) => {
       const cur = this.playerStore.state.characters.find((x) => x.uid === c.uid);
       if (cur?.brokenBlocks.includes(i)) this.playerStore.act('drinkPotion', c.uid, cur.blockStats[i], i);
     });
+    this.body.add(view);
+    const equipment = this.renderGear(c, gear);
+    this.enableGearDrag(c, equipment, []);
+    if (c.brokenBlocks.length) this.renderRepairAll(c);
+    this.renderPotions(c);
+  }
+
+  private renderPotions(c: CharacterState) {
+    const step = CHARACTER_SHORTCUT_SIZE + 10;
+    const y = c.brokenBlocks.length ? 482 : 499;
+    this.body.add(text(this, STAGE_CX, y - 44, 'ЗЕЛЬЯ', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(0.5));
+    STATS.forEach((stat, i) => {
+      const item = potionItemOf(c, stat);
+      const button = characterPotionButton(this, STAGE_CX + (i - (STATS.length - 1) / 2) * step, y,
+        item, sameSel(this.sel, { kind: 'potion', stat }), () => this.toggleSel({ kind: 'potion', stat }));
+      this.body.add(button);
+    });
+  }
+
+  private renderRepairAll(c: CharacterState) {
+    const cost = repairCost(c);
+    const arena = this.playerStore.state.arenaRun?.charUid === c.uid;
+    const btn = new Button(this, STAGE_CX, 528, `Починить · ${cost} куб.`, {
+      variant: 'beige', width: 176, height: 26, size: 13,
+      onClick: () => this.playerStore.act('repairAll', c.uid),
+    }).setEnabled(!arena && cubeCount(this.playerStore.state) >= cost);
+    attachTooltip(btn.hit, () => ({
+      title: 'Починить всё за кубы',
+      rows: [['Разбито', String(c.brokenBlocks.length)], ['Цена', `${cost} куб.`], ['Есть', `${cubeCount(this.playerStore.state)} куб.`]],
+      note: arena ? 'На арене кубы чинятся только встроенными зельями.' : 'Клик по разбитому кубу — починить зельем.',
+    }));
+    this.body.add(btn);
   }
 
   // ───────────── снаряжение ─────────────
@@ -422,123 +325,89 @@ export class CharactersScene extends BaseScene {
     this.render(this.playerStore.state);
   }
 
-  /**
-   * Ячейки персонажа: руки и рюкзак, артефакты, ячейки рюкзака (если надет), пресеты.
-   * Клик по предмету — его сведения справа; по пустой ячейке — выбор из инвентаря.
-   */
-  private renderGear(c: CharacterState, gear: Gear) {
-    const x0 = 248;
-    const { bp } = gear;
-    this.body.add(text(this, x0, 26, 'СНАРЯЖЕНИЕ', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    const hands = bp.slots.map((sl, i) => [sl, i] as const).filter(([sl]) => sl.type === 'Hand').map(([, i]) => i);
-    const arts = bp.slots.map((sl, i) => [sl, i] as const).filter(([sl]) => sl.type === 'Artifact').map(([, i]) => i);
-    // Старые сборки могут содержать надетый артефакт. Оставляем место под полный рюкзак и пресеты.
-    const showArts = !HIDE_ARTIFACT_SLOTS || arts.some((ref) => gear.itemAt(ref));
-    const cells = bagSlots(c);
-    const bagRows = Math.ceil(cells.length / BAG_PER_ROW);
-    const compact = showArts || bagRows > 2;
-    const size = compact ? 52 : 72;
-    const step = size + (compact ? 7 : 12);
-    // слоты рук и артефактов — для перетаскивания предмета из слота в слот
-    const dragSlots: Slot[] = [];
-    const dragRefs: number[] = [];
-    const dragItems: Array<Item | null> = [];
-    const placeRow = (refs: SlotRef[], y: number) =>
-      refs.forEach((ref, k) => {
-        const cx = x0 + size / 2 + k * step;
-        const label = ref === 'rucksack' ? 'Рюкзак' : bp.slots[ref].type === 'Hand' ? (bp.slots[ref].isLeftHand ? 'Л. рука' : 'П. рука') : slotLabel(bp, ref).replace('Артефакт', 'Арт.');
-        const item = gear.itemAt(ref);
-        const slot = new Slot(this, cx, y, {
-          size,
-          label,
-          tooltip: () => ref === 'rucksack'
-            ? { title: `Рюкзак · ${bagSlots(c).length} ячеек`, note: 'Постоянная часть персонажа. Клик — сведения и прокачка справа.' }
-            : item ? this.itemTooltip(item, gear.stats, 'Клик — сведения справа') : { title: slotLabel(bp, ref), note: `${this.slotHint(ref, bp)} Клик — выбрать из инвентаря.` },
-          onClick: () => {
-            if (ref === 'rucksack') return this.toggleSel({ kind: 'slot', ref });
-            if (item) return this.toggleSel({ kind: 'slot', ref });
-            // в серии арены снаряжение меняется только из рюкзака
-            if (inRun(this.playerStore.state, c.uid)) return openRucksack(this, c.uid, {
-              note: 'Боец в серии арены: снаряжение меняется только между боями, из рюкзака.',
-              playerStore: this.playerStore,
-            });
-            this.openSlotPicker(c, gear, ref);
-          },
-        });
-        if (item) slot.setContent(createItemIcon(this, item, size - 24)).setItemGems(item);
-        slot.setSelected(sameSel(this.sel, { kind: 'slot', ref }));
-        this.body.add(slot);
-        if (ref !== 'rucksack') {
-          dragSlots.push(slot);
-          dragRefs.push(ref);
-          dragItems.push(item ?? null);
-          if (item) this.quickRemove(cx + size / 2 - 9, y - size / 2 + 9, c.uid, () => this.playerStore.act('unequip', c.uid, ref), 'Снять в инвентарь');
-        }
-      });
-    placeRow([...hands, 'rucksack'], 50 + size / 2);
-    if (showArts) placeRow(arts, 50 + step + size / 2);
-
-    const yb = 50 + (showArts ? 2 : 1) * step + 8;
-    // ячейки рюкзака — рядами по BAG_PER_ROW (рюкзаки на 12 и 18 ячеек)
-    const cell = compact ? 26 : 40;
-    if (cells.length) {
-      const used = cells.filter(Boolean).length;
-      this.body.add(text(this, x0, yb, `РЮКЗАК · ${used} / ${cells.length}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-      const gap = Math.min(8, (264 - Math.min(cells.length, BAG_PER_ROW) * cell) / Math.max(1, Math.min(cells.length, BAG_PER_ROW) - 1));
-      const cellX = (k: number) => x0 + cell / 2 + (k % BAG_PER_ROW) * (cell + gap);
-      const cellY = (k: number) => yb + 22 + cell / 2 + Math.floor(k / BAG_PER_ROW) * (cell + 4);
-      const bagCells: Slot[] = [];
-      cells.forEach((e, k) => {
-        const item = e ? resolveItem(e) : null;
-        const slot = new Slot(this, cellX(k), cellY(k), {
-          size: cell,
-          tooltip: () => (item ? this.itemTooltip(item, gear.stats, 'Клик — сведения справа') : { title: 'Ячейка рюкзака', note: 'Сюда — ресурсы и запасное снаряжение на серию арены. Клик — выбрать из инвентаря.' }),
-          onClick: () => {
-            if (item) return this.toggleSel({ kind: 'bag', cell: k });
-            if (inRun(this.playerStore.state, c.uid)) return openRucksack(this, c.uid, { playerStore: this.playerStore });
-            this.openBagPicker(c, k);
-          },
-        });
-        if (item) slot.setContent(createItemIcon(this, item, cell - 10), e!.count).setItemGems(item);
-        slot.setSelected(sameSel(this.sel, { kind: 'bag', cell: k }));
-        this.body.add(slot);
-        bagCells.push(slot);
-        if (item) this.quickRemove(cellX(k) + cell / 2 - 6, cellY(k) - cell / 2 + 6, c.uid, () => this.playerStore.act('takeFromBag', c.uid, k), 'Вынуть в инвентарь', 7);
-      });
-      this.enableGearDrag(c, dragSlots, dragRefs, dragItems, bagCells, cells.map((e) => (e ? resolveItem(e) : null)));
-    } else {
-      this.enableGearDrag(c, dragSlots, dragRefs, dragItems, [], []);
-      this.body.add(text(this, x0, yb, 'Встроенный рюкзак — ячейки\nдля лута и снаряжения.', { size: 12, color: COLOR.inkQuiet }));
-    }
-    const potionsY = cells.length ? yb + (compact ? 26 : 34) + bagRows * (cell + 4) : yb + 46;
-    const potionsHeight = this.renderPotions(c, x0, potionsY, compact);
-    this.renderPresets(c, x0, potionsY + potionsHeight, compact);
+  private setBagOpen(open: boolean) {
+    this.bagOpen = open;
+    this.sel = open ? { kind: 'slot', ref: 'rucksack' } : null;
+    this.renderRight(this.playerStore.state);
   }
 
-  /**
-   * Перетаскивание снаряжения: из руки в руку, между слотами артефактов, из рюкзака в слот и обратно, внутри рюкзака.
-   * В занятом месте предметы меняются местами, если подходят. В серии арены слоты не меняются — только порядок в рюкзаке.
-   */
-  private enableGearDrag(c: CharacterState, equipSlots: Slot[], equipRefs: number[], equipItems: Array<Item | null>, bagCells: Slot[], bagItems: Array<Item | null>) {
-    const n = equipSlots.length;
-    const run = inRun(this.playerStore.state, c.uid);
-    enableSlotDrag(this, [...equipSlots, ...bagCells], [...(run ? equipItems.map(() => null) : equipItems), ...bagItems], 40, (from, to) => {
-      const move = (dry: boolean): boolean => {
-        const st = this.playerStore.state;
-        if (from >= n && to >= n) return dry ? !!moveInBag(st, c.uid, from - n, to - n) : this.playerStore.act('moveInBag', c.uid, from - n, to - n);
-        if (run) return false;
-        if (from < n && to < n) return dry ? !!moveEquipped(st, c.uid, equipRefs[from], equipRefs[to]) : this.playerStore.act('moveEquipped', c.uid, equipRefs[from], equipRefs[to]);
-        if (from >= n) return dry ? !!equipFromBag(st, c.uid, from - n, equipRefs[to]) : this.playerStore.act('equipFromBag', c.uid, from - n, equipRefs[to]);
-        return dry ? !!stowToBagCell(st, c.uid, equipRefs[from], to - n) : this.playerStore.act('stowToBagCell', c.uid, equipRefs[from], to - n);
-      };
-      if (!move(true)) return;
-      // выделение едет вместе с предметом из руки в руку; в остальных случаях — снимается
-      const fromSel = from < n ? ({ kind: 'slot', ref: equipRefs[from] } as const) : ({ kind: 'bag', cell: from - n } as const);
-      const toSel = to < n ? ({ kind: 'slot', ref: equipRefs[to] } as const) : ({ kind: 'bag', cell: to - n } as const);
-      if (sameSel(this.sel, fromSel)) this.sel = toSel;
-      else if (sameSel(this.sel, toSel)) this.sel = fromSel;
-      move(false);
+  private renderGear(c: CharacterState, gear: Gear) {
+    const { bp } = gear;
+    let art = 0;
+    const compact = this.bagOpen;
+    const artifactX = [96, STAGE_CX, STAGE_W - 96];
+    const artifactY = [299, 123, 299];
+    const equipment = bp.slots.map((spec, ref) => {
+      const artifact = spec.type === 'Artifact';
+      const size = compact ? RUCKSACK_EQUIPMENT_SLOT_SIZE : artifact ? 49 : 64;
+      const i = artifact ? art++ : 0;
+      const x = artifact ? artifactX[i] : STAGE_CX + (spec.isLeftHand ? -177 : 177);
+      const y = artifact ? artifactY[i] : 190;
+      const item = gear.itemAt(ref);
+      const label = slotLabel(bp, ref);
+      const button = new Slot(this, x, y, {
+        size, alternate: true, tint: artifact ? 0xc3a3ec : undefined,
+        tooltip: () => item ? this.itemTooltip(item, gear.stats, 'Клик — сведения справа', artifact ? artifactSettingsOf(c, ref) : undefined)
+          : { title: label, note: this.slotHint(ref, bp) },
+        onClick: () => this.toggleSel({ kind: 'slot', ref }),
+      });
+      if (item) button.setContent(createItemIcon(this, item, size - 13)).setItemGems(item);
+      button.setSelected(sameSel(this.sel, { kind: 'slot', ref }));
+      if (!compact) this.body.add([
+        button,
+        text(this, x, y + size / 2 + 5, label, {
+          size: 12, color: artifact ? '#5d3c71' : COLOR.inkQuiet, align: 'center', wrap: 116,
+        }).setOrigin(0.5, 0),
+      ]);
+      return { button, ref, item, label, artifact };
     });
+    if (compact) this.body.add(rucksackEquipmentRow(this, 0, 420, STAGE_W, equipment));
+    return equipment;
+  }
+
+  private renderBag(c: CharacterState, gear: Gear) {
+    const x = 26;
+    const y = 106;
+    const w = STAGE_W - x * 2;
+    const bag = rucksackWidget(this, x, y, w, 421, bagSlots(c), {
+      selected: this.sel?.kind === 'bag' ? this.sel.cell : undefined,
+      tooltip: (item) => this.itemTooltip(item, gear.stats, 'Клик — сведения справа'),
+      onSelect: (cell) => this.toggleSel({ kind: 'bag', cell }),
+      onClose: () => this.setBagOpen(false),
+    });
+    this.body.add(bag.root);
+    if (!inRun(this.playerStore.state, c.uid)) {
+      this.enableGearDrag(c, this.renderGear(c, gear), bag.cells);
+    } else {
+      this.enableGearDrag(c, [], bag.cells);
+    }
+  }
+
+  /** Перенос между руками, артефактами и рюкзаком. В серии разрешён порядок внутри рюкзака. */
+  private enableGearDrag(
+    c: CharacterState,
+    equip: ReturnType<CharactersScene['renderGear']>,
+    bag: Array<{ button: Slot; item: Item | null }>,
+  ) {
+    const n = equip.length;
+    const all = [...equip, ...bag];
+    const move = (from: number, to: number, dry: boolean) => {
+      const st = this.playerStore.state;
+      const store = this.playerStore;
+      if (from >= n && to >= n) return dry ? !!moveInBag(st, c.uid, from - n, to - n) : store.act('moveInBag', c.uid, from - n, to - n);
+      if (inRun(st, c.uid)) return false;
+      if (from < n && to < n) return dry ? !!moveEquipped(st, c.uid, equip[from].ref, equip[to].ref) : store.act('moveEquipped', c.uid, equip[from].ref, equip[to].ref);
+      if (from >= n) return dry ? !!equipFromBag(st, c.uid, from - n, equip[to].ref) : store.act('equipFromBag', c.uid, from - n, equip[to].ref);
+      return dry ? !!stowToBagCell(st, c.uid, equip[from].ref, to - n) : store.act('stowToBagCell', c.uid, equip[from].ref, to - n);
+    };
+    const selAt = (i: number): Sel => i < n ? { kind: 'slot', ref: equip[i].ref } : { kind: 'bag', cell: i - n };
+    const slots = all.map(({ button }) => button);
+    const items = all.map(({ item }, i) => i < n && inRun(this.playerStore.state, c.uid) ? null : item);
+    enableSlotDrag(this, slots, items, 40, (from, to) => {
+      if (sameSel(this.sel, selAt(from))) this.sel = selAt(to);
+      else if (sameSel(this.sel, selAt(to))) this.sel = selAt(from);
+      move(from, to, false);
+    }, slots, (from, to) => move(from, to, true));
   }
 
   /** Ячейка пресета, совпадающая с надетым (иначе первая). */
@@ -555,7 +424,7 @@ export class CharactersScene extends BaseScene {
     const list = presetsOf(c);
     const locked = inRun(this.playerStore.state, c.uid);
     this.presetSel = Phaser.Math.Clamp(this.presetSel, 0, PRESET_SLOTS - 1);
-    this.body.add(text(this, x0, y, 'ПРЕСЕТЫ', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
+
     const cell = compact ? 36 : 44;
     const top = compact ? 18 : 22;
     const gap = (272 - PRESET_SLOTS * cell) / (PRESET_SLOTS - 1);
@@ -576,14 +445,14 @@ export class CharactersScene extends BaseScene {
       if (main) slot.setContent(createItemIcon(this, getItem(main), cell - 14));
       slot.setSelected(this.presetSel === k);
       if (same) slot.setAccent(0x3f7a2a);
-      this.body.add(slot);
-      this.body.add(text(this, cx - cell / 2 + 4, cy - cell / 2 + 2, String(k + 1), { kind: 'mono', size: 10, weight: 700, color: COLOR.inkQuiet }));
-      if (p) this.crossButton(cx + cell / 2 - 6, cy - cell / 2 + 6, 7, `Очистить пресет ${k + 1}`, () => this.playerStore.act('clearPreset', c.uid, k));
+      this.details.add(slot);
+      this.details.add(text(this, cx - cell / 2 + 4, cy - cell / 2 + 2, String(k + 1), { kind: 'mono', size: 10, weight: 700, color: COLOR.inkQuiet }));
+      if (p) this.crossButton(this.details, cx + cell / 2 - 6, cy - cell / 2 + 6, 18, 'bezel', `Очистить пресет ${k + 1}`, () => this.playerStore.act('clearPreset', c.uid, k));
     });
     const k = this.presetSel;
     const p = list[k];
     const same = matchesPreset(c, k);
-    const by = y + top + cell + (compact ? 23 : 26);
+    const by = y + top + cell + (compact ? 19 : 26);
     if (p) {
       // обновить — записать в ячейку то, что надето сейчас (серая, если и так совпадает)
       const upd = new Button(this, x0 + 272 - 52, by, 'Обновить', {
@@ -591,7 +460,7 @@ export class CharactersScene extends BaseScene {
         onClick: () => this.playerStore.act('savePreset', c.uid, k),
       }).setEnabled(!same);
       attachTooltip(upd.hit, () => ({ title: `Обновить пресет ${k + 1}`, note: same ? 'Пресет уже совпадает с надетым.' : 'Запомнить в этой ячейке то, что надето сейчас, и содержимое рюкзака.' }));
-      this.body.add(upd);
+      this.details.add(upd);
     }
     const btn = p
       ? new Button(this, x0 + 80, by, `Применить ${k + 1}`, {
@@ -604,7 +473,7 @@ export class CharactersScene extends BaseScene {
         });
     // уже применён (надето как в пресете) или боец в серии — кнопка серая, причина в подсказке
     if (p && (locked || same)) attachTooltip(btn.hit, () => ({ title: 'Пресет', note: locked ? 'В серии арены снаряжение меняется только из рюкзака.' : 'Уже надето как в этом пресете.' }));
-    this.body.add(btn);
+    this.details.add(btn);
   }
 
   /**
@@ -651,7 +520,7 @@ export class CharactersScene extends BaseScene {
       t.destroy();
       return h + hh;
     }, 0) + (cubes ? 26 : 0) + 64;
-    const m = new Modal(this, { title: `Применить пресет ${slot + 1}?`, width: W, height: contentH + 120 });
+    const m = new Modal(this, { title: `Применить пресет ${slot + 1}?`, width: W, height: contentH + 120, closeStyle: 'parchment' });
     const w = m.card.innerW;
     let y = 0;
     for (const [k, v, color] of lines) {
@@ -678,146 +547,75 @@ export class CharactersScene extends BaseScene {
     );
   }
 
-  /** Крестик в углу занятой ячейки: снять предмет одним кликом (в серии арены — нет, снаряжение меняется из рюкзака). */
-  private quickRemove(x: number, y: number, charUid: string, fn: () => void, hint: string, r = 9) {
-    if (inRun(this.playerStore.state, charUid)) return;
-    this.crossButton(x, y, r, hint, fn);
+  private crossButton(parent: Phaser.GameObjects.Container, x: number, y: number, size: number, style: CloseButtonStyle, title: string, onClick: () => void) {
+    const button = closeIconButton(this, x, y, size, style, onClick);
+    attachTooltip(button.hit, () => ({ title }));
+    parent.add(button);
   }
 
-  private crossButton(x: number, y: number, r: number, hint: string, fn: () => void) {
-    const b = this.add.container(x, y);
-    const bg = this.add.circle(0, 0, r, 0x8a2a1e, 1).setStrokeStyle(2, 0x2b1a0a, 0.9);
-    const t = text(this, 0, -1, '×', { kind: 'mono', size: r + 6, weight: 700, color: '#ffffff' }).setOrigin(0.5);
-    b.add([bg, t]);
-    bg.setInteractive({ useHandCursor: true })
-      .on('pointerover', () => bg.setFillStyle(0xc0281e))
-      .on('pointerout', () => bg.setFillStyle(0x8a2a1e))
-      .on('pointerup', () => !isDragRelease(this) && fn());
-    attachTooltip(bg, () => ({ title: hint }));
-    this.body.add(b);
-  }
-
-  /** Окно выбора для ячейки снаряжения: подходящие предметы из инвентаря + «Снять». */
   private openSlotPicker(c: CharacterState, gear: Gear, ref: SlotRef) {
     if (ref === 'rucksack') return void openRucksack(this, c.uid, { playerStore: this.playerStore });
     const { bp } = gear;
     const current = gear.itemAt(ref);
-    const kindName = bp.slots[ref].type === 'Hand' ? 'оружие' : 'артефакт';
-    this.openPicker({
+    const settings = current?.kind === 'artifact' && current.artifact ? artifactSettingsOf(c, ref) : undefined;
+    const weapon = bp.slots[ref].type === 'Hand';
+    const kindName = weapon ? 'оружие' : 'артефакт';
+    openItemPicker(this, {
       title: `${slotLabel(bp, ref)} — ${kindName}`,
-      current,
-      accepts: (item) => slotAccepts(bp, ref, item),
-      blocked: (item) => (requirementGap(item, gear.stats) > 0 ? this.gapText(item, gear.stats) : null),
-      tooltip: (item) => this.itemTooltip(item, gear.stats, 'Клик — надеть'),
-      onPick: (invUid) => this.playerStore.act('equip', c.uid, ref, invUid),
-      onClear: current ? () => this.playerStore.act('unequip', c.uid, ref) : undefined,
-      clearLabel: 'Снять',
-      emptyText: `В инвентаре нет: ${kindName}. Собери в «Чертежах».`,
-      blueprintTab: bp.slots[ref].type === 'Hand' ? 'weapon' : 'artifact',
-      target: { charUid: c.uid, slot: ref },
+      entries: this.pickerEntries(c, (item) => slotAccepts(bp, ref, item),
+        (uid) => this.playerStore.act('equip', c.uid, ref, uid),
+        (cell) => this.playerStore.act('equipFromBag', c.uid, cell, ref)),
+      current: current ? {
+        item: current,
+        tooltip: settings ? () => this.itemTooltip(current, gear.stats, undefined, settings) : undefined,
+        clear: () => this.playerStore.act('unequip', c.uid, ref),
+        clearLabel: 'Снять',
+      } : undefined,
+      blocked: (item) => requirementGap(item, gear.stats) > 0,
+      tooltip: ({ item, source }) => this.itemTooltip(item, gear.stats, current && source === 'rucksack'
+        ? 'Клик — обменять с предметом в рюкзаке' : 'Клик — надеть'),
+      emptyText: `В инвентаре и рюкзаке нет подходящих предметов. Собери ${kindName} в «Чертежах».`,
+      onBlueprints: this.previewBack ? undefined : () => this.toBlueprints(weapon ? 'weapon' : 'artifact', { charUid: c.uid, slot: ref }),
     });
   }
 
   private openBagPicker(c: CharacterState, cell: number) {
     const cur = bagSlots(c)[cell];
     const stats = characterStats(getBlueprint(c.blueprintId) as CharacterBlueprint, c.blockStats, c.brokenBlocks);
-    this.openPicker({
+    openItemPicker(this, {
       title: `Рюкзак · ячейка ${cell + 1}`,
-      current: cur ? resolveItem(cur) : null,
-      currentCount: cur?.count,
-      accepts: bagAccepts,
-      blocked: () => null,
-      tooltip: (item) => this.itemTooltip(item, stats, 'Клик — положить (стопкой)'),
-      onPick: (invUid) => this.playerStore.act('putInBag', c.uid, cell, invUid),
-      onClear: cur ? () => this.playerStore.act('takeFromBag', c.uid, cell) : undefined,
-      clearLabel: 'Вынуть в инвентарь',
-      emptyText: 'В инвентаре нет ресурсов и снаряжения для этой ячейки.',
-      blueprintTab: 'weapon',
-      target: { charUid: c.uid, bagCell: cell },
+      entries: this.pickerEntries(c, bagAccepts,
+        (uid) => this.playerStore.act('putInBag', c.uid, cell, uid),
+        (from) => this.playerStore.act('moveInBag', c.uid, from, cell), cell),
+      current: cur ? {
+        item: resolveItem(cur), count: cur.count,
+        clear: () => this.playerStore.act('takeFromBag', c.uid, cell),
+        clearLabel: 'Вынуть в инвентарь',
+      } : undefined,
+      tooltip: ({ item, source }) => this.itemTooltip(item, stats, source === 'rucksack' ? 'Клик — переложить' : 'Клик — положить (стопкой)'),
+      emptyText: 'В инвентаре и других ячейках рюкзака нет подходящих ресурсов и снаряжения.',
+      onBlueprints: this.previewBack ? undefined : () => this.toBlueprints('weapon', { charUid: c.uid, bagCell: cell }),
     });
   }
 
-  private openPicker(o: {
-    title: string;
-    current: Item | null;
-    currentCount?: number;
-    accepts: (item: Item) => boolean;
-    blocked: (item: Item) => string | null;
-    tooltip: (item: Item) => TooltipContent;
-    onPick: (invUid: string) => void;
-    onClear?: () => void;
-    clearLabel: string;
-    emptyText: string;
-    /** Вкладка чертежей, куда ведёт «К чертежам», когда подходящих предметов нет. */
-    blueprintTab: BlueprintKind;
-    /** Ячейка, для которой крафтим: в итоге сборки будет «Надеть». */
-    target: CraftTarget;
-  }) {
-    const W = 640;
-    const H = 500;
-    const m = new Modal(this, { title: o.title, width: W, height: H });
-    const c = m.card.content;
-    const w = m.card.innerW;
-    let y = 0;
-    if (o.current) {
-      const cur = new Slot(this, 36, 36, { size: 72 });
-      cur.setContent(createItemIcon(this, o.current, 52), o.currentCount).setItemGems(o.current);
-      c.add(cur);
-      c.add(text(this, 88, 14, 'СЕЙЧАС', { size: 11, color: COLOR.inkQuiet, letterSpacing: 1 }));
-      c.add(text(this, 88, 30, o.current.name, { kind: 'display', size: 20 }));
-      if (o.onClear) {
-        const clear = o.onClear;
-        c.add(new Button(this, w - 120, 36, o.clearLabel, { variant: 'beige', width: 240, height: 40, size: o.clearLabel.length > 14 ? 13 : 17, onClick: () => { m.close(); clear(); } }));
-      }
-      y = 86;
-      c.add(dottedLine(this, 0, y, w));
-      y += 12;
-    }
-    const entries = this.playerStore.state.inventory
-      .filter((e) => hasItem(e.itemId) && o.accepts(getItem(e.itemId)))
-      .sort((a, b) => getItem(a.itemId).name.localeCompare(getItem(b.itemId).name, 'ru'));
-    c.add(text(this, 0, y, `В ИНВЕНТАРЕ · ${entries.length}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    y += 22;
-    // крафт подходящего — всегда внизу справа: сразу на нужной вкладке чертежей
-    c.add(new Button(this, w - 100, m.card.innerH - 14, 'К чертежам', {
-      variant: 'beige', width: 200, height: 40, size: 17,
-      onClick: () => { m.close(); this.toBlueprints(o.blueprintTab, o.target); },
-    }).setEnabled(!this.previewBack));
-    if (!entries.length) {
-      c.add(text(this, w / 2, y + 60, o.emptyText, { size: 15, color: COLOR.inkQuiet, align: 'center', wrap: w - 40 }).setOrigin(0.5));
-      return;
-    }
-    const cols = 7;
-    const cell = 72;
-    const gap = (w - cols * cell) / (cols - 1);
-    const rows = Math.max(1, Math.floor((m.card.innerH - y - 40) / (cell + 10)));
-    const per = cols * rows;
-    const grid = this.add.container(0, y);
-    c.add(grid);
-    const pages = Math.ceil(entries.length / per);
-    const pager = new Pager(this, w / 2, m.card.innerH - 14, (p) => draw(p));
-    c.add(pager);
-    const draw = (page: number) => {
-      grid.removeAll(true);
-      pager.set(page, pages);
-      entries.slice(page * per, (page + 1) * per).forEach((e, k) => {
-        const item = resolveItem(e);
-        const why = o.blocked(item);
-        const slot = new Slot(this, cell / 2 + (k % cols) * (cell + gap), cell / 2 + Math.floor(k / cols) * (cell + 10), {
-          size: cell,
-          tooltip: () => o.tooltip(item),
-          onClick: () => {
-            if (why) return;
-            m.close();
-            o.onPick(e.uid);
-          },
-        });
-        slot.setContent(createItemIcon(this, item, cell - 20), e.count).setItemGems(item);
-        if (why) slot.setAlpha(0.4);
-        grid.add(slot);
-      });
-    };
-    draw(0);
+  private pickerEntries(
+    c: CharacterState, accepts: (item: Item) => boolean,
+    fromInventory: (uid: string) => void, fromBag: (cell: number) => void, excludeCell?: number,
+  ): ItemPickerEntry[] {
+    const inventory = this.playerStore.state.inventory.flatMap<ItemPickerEntry>((e) =>
+      hasItem(e.itemId) && accepts(getItem(e.itemId))
+        ? [{ source: 'inventory', item: resolveItem(e), count: e.count, pick: () => fromInventory(e.uid) }] : []);
+    const bag = bagSlots(c).flatMap<ItemPickerEntry>((e, cell) => {
+      if (cell === excludeCell || !e || !hasItem(e.itemId) || !accepts(getItem(e.itemId))) return [];
+      return [{
+        source: 'rucksack', item: resolveItem(e), count: e.count,
+        pick: () => {
+          const current = this.playerStore.state.characters.find((character) => character.uid === c.uid);
+          if (current?.bag?.[cell]?.uid === e.uid) fromBag(cell);
+        },
+      }];
+    });
+    return [...inventory, ...bag].sort((a, b) => getItem(a.item.id).name.localeCompare(getItem(b.item.id).name, 'ru'));
   }
 
   /** Открыть «Чертежи» на нужной вкладке. */
@@ -830,57 +628,126 @@ export class CharactersScene extends BaseScene {
 
   // ───────────── правая колонка ─────────────
 
-  /** Правая колонка: сведения о бойце, о выбранном предмете (с действиями) или о пресете. */
+  private detailHeader(title: string, reset = false, info?: string) {
+    const w = this.right.innerW;
+    this.details.add(panelHeading(this, 0, 13, title, { width: w - (reset ? 43 : 0), info }));
+    this.details.add(dottedLine(this, 0, 37, w));
+    if (reset) this.crossButton(this.details, w - 16, 13, 33, 'parchment', 'Вернуться к сведениям', () => {
+      this.sel = null;
+      this.renderRight(this.playerStore.state);
+    });
+  }
+
   private renderInfo(c: CharacterState, gear: Gear) {
-    const x0 = 548;
-    const w = this.right.innerW - x0 - 14; // справа — зазор и полоса прокрутки
-    const h = this.right.innerH - 26;
-    const sel = this.sel;
-    const item = this.selItem(c, gear);
-    if (sel && sel.kind !== 'preset' && item) return this.renderItemInfo(c, gear, sel, item, x0, w, h);
-    const area = new ScrollArea(this, x0, 26, w, h);
-    this.body.add(area);
-    if (sel?.kind === 'preset') this.fillPresetInfo(area, c, sel.slot);
-    else fillCharacterInfo(this, area, gear);
+    const w = this.right.innerW;
+    const h = this.right.innerH;
+    const sel = this.sel ?? (this.bagOpen ? { kind: 'slot', ref: 'rucksack' } as const : null);
+    if (sel?.kind === 'slot' && sel.ref === 'rucksack') return this.renderBagInfo(c, gear, w, h);
+    if (sel?.kind === 'preset') {
+      this.detailHeader('Пресеты', true);
+      this.renderPresets(c, 0, 46, true);
+      const area = new ScrollArea(this, 0, 156, w - 6, h - 156);
+      this.details.add(area);
+      this.fillPresetInfo(area, c, sel.slot);
+      return;
+    }
+    if (sel) {
+      this.detailHeader(sel.kind === 'slot' ? slotLabel(gear.bp, sel.ref)
+        : sel.kind === 'bag' ? `Ячейка ${sel.cell + 1}` : 'Зелье', true);
+      const item = this.selItem(c, gear);
+      if (item) return this.renderItemInfo(c, gear, sel, item, 0, w, h);
+      if (sel.kind !== 'potion') {
+        this.details.add(text(this, 0, 57, 'Пустая ячейка', { size: 15, color: COLOR.inkQuiet }));
+        const run = inRun(this.playerStore.state, c.uid);
+        this.details.add(new Button(this, w / 2, h - 21, run ? 'Сменить из рюкзака' : 'Выбрать предмет', {
+          width: w, height: 42, size: 16,
+          onClick: () => run ? openRucksack(this, c.uid, { playerStore: this.playerStore })
+            : sel.kind === 'bag' ? this.openBagPicker(c, sel.cell) : this.openSlotPicker(c, gear, sel.ref),
+        }));
+      }
+      return;
+    }
+    this.detailHeader('Характеристики', false,
+      'Перед точкой указано число целых кубов. В скобках рядом с ним показан бонус чертежа, если он есть. После точки указано текущее значение статы.');
+    const activate = activeCharacter(this.playerStore.state)?.uid !== c.uid;
+    const area = new ScrollArea(this, 0, 48, w - 6, h - (activate ? 145 : 99));
+    this.details.add(area);
+    fillCharacterInfo(this, area, c, gear);
+    if (activate) {
+      const button = new Button(this, w / 2, h - 65, 'Сделать активным', {
+        width: w, height: 40, size: 16, onClick: () => this.playerStore.act('setActiveCharacter', c.uid),
+      }).setEnabled(!this.playerStore.state.arenaRun);
+      attachTooltip(button.hit, () => ({ title: 'Сделать активным', note: 'Этот боец пойдёт в бой с главного экрана.' }));
+      this.details.add(button);
+    }
+    this.details.add(new Button(this, w / 2, h - 21, 'Пресеты', {
+      variant: 'beige', width: w, height: 40, size: 16,
+      onClick: () => this.toggleSel({ kind: 'preset', slot: this.presetSel }),
+    }));
+  }
+
+  private renderBagInfo(c: CharacterState, gear: Gear, w: number, h: number) {
+    this.detailHeader('Рюкзак', !this.bagOpen);
+    const cells = bagSlots(c);
+    const used = cells.filter(Boolean).length;
+    this.details.add(rucksackDetails(this, w, gear.itemAt('rucksack')!, c.rucksackLevel, used, cells.length));
+    const arena = inRun(this.playerStore.state, c.uid);
+    const upgrade = this.playerStore.state.arenaRun?.charUid === c.uid ? null : rucksackUpgradeInfo(this.playerStore.state, c.uid);
+    const buttons: Button[] = [];
+    const addButton = (label: string, onClick: () => void, variant: 'brown' | 'beige' = 'beige') => {
+      const b = new Button(this, w / 2, 0, label, { width: w, height: 40, size: 16, variant, onClick });
+      buttons.push(b);
+      return b;
+    };
+    addButton(this.bagOpen ? 'Закрыть' : 'Открыть', () => this.setBagOpen(!this.bagOpen), 'brown');
+    const empty = addButton('Всё в инвентарь', () => this.playerStore.act('takeAllFromBag', c.uid)).setEnabled(used > 0 && !arena);
+    if (arena) attachTooltip(empty.hit, () => ({ title: 'Всё в инвентарь', note: 'Доступно после серии арены.' }));
+    if (upgrade && upgrade.level < upgrade.max) {
+      const next = COMBAT.characterUpgrades.rucksackLevels[upgrade.level];
+      this.details.add(text(this, 0, 269, `Следующий уровень — ${next.capacity} ячеек.\nНужен набор кожевника.`, {
+        size: 14, wrap: w, color: COLOR.inkQuiet,
+      }));
+      const b = addButton('Улучшить', () => this.playerStore.act('upgradeRucksack', c.uid)).setEnabled(upgrade.ok);
+      attachTooltip(b.hit, () => ({ title: 'Набор кожевника', rows: [['Нужно', String(upgrade.cost)], ['Есть', String(upgrade.have)]] }));
+    }
+    buttons.forEach((b, i) => this.details.add(b.setY(h - 21 - (buttons.length - i - 1) * 46)));
   }
 
   /** Предмет из ячейки: карточка как в инвентаре и действия под ней. */
   private renderItemInfo(c: CharacterState, gear: Gear, sel: Sel, item: Item, x0: number, w: number, h: number) {
     const run = inRun(this.playerStore.state, c.uid);
     const equipSlot = sel.kind === 'slot' && sel.ref !== 'rucksack' ? sel.ref : null;
-    // оружие в руке или в ячейке рюкзака: прокачка, ячейки и камни — там, где оно лежит
-    const target: UpgradeTarget | null = item.kind !== 'weapon' ? null
+    const target: UpgradeTarget | null = item.kind !== 'weapon' && item.kind !== 'artifact' ? null
       : equipSlot !== null ? { kind: 'equip', charUid: c.uid, slot: equipSlot }
         : sel.kind === 'bag' ? { kind: 'bag', charUid: c.uid, cell: sel.cell } : null;
     const up = target ? upgradeInfo(this.playerStore.state, target) : null;
-    const cell = target ? cellInfo(this.playerStore.state, target) : null;
+    const cell = target && item.kind === 'weapon' ? cellInfo(this.playerStore.state, target) : null;
     const extraRows: Array<{ label: string; value: string; color?: string }> = [];
     if (item.kind === 'weapon' && item.ability.damage > 0) extraRows.push({ label: 'У этого бойца', value: fmt1(slotDamage(item, gear.stats).damage), color: COLOR.lose });
+    const artifact = item.kind === 'artifact' && equipSlot !== null ? item.artifact : undefined;
+    const artifactSettings = artifact && equipSlot !== null ? artifactSettingsOf(c, equipSlot) : undefined;
     const gap = requirementGap(item, gear.stats) > 0 ? this.gapText(item, gear.stats) : '';
     const count = sel.kind === 'bag' ? bagSlots(c)[sel.cell]?.count : undefined;
     const potion = sel.kind === 'potion' ? c.potions[sel.stat] : undefined;
-    const potionCharges = potion ? { left: potion.charges, max: COMBAT.characterUpgrades.potionLevels[potion.level - 1].charges } : undefined;
-    const gemsInfo = target ? gemInfo(this.playerStore.state, target) : null;
+    const potionCharges = potion ? { left: run ? potion.charges : COMBAT.characterUpgrades.potionLevels[potion.level - 1].charges, max: COMBAT.characterUpgrades.potionLevels[potion.level - 1].charges } : undefined;
+    const gemsInfo = target && item.kind === 'weapon' ? gemInfo(this.playerStore.state, target) : null;
     // ячейки камней — прямо в карточке; клик по ячейке открывает выбор камня
     const gems = target && gemsInfo ? { info: gemsInfo, onCell: (k: number) => void openGemPicker(this, target, k, this.playerStore) } : null;
-    const bagUp = sel.kind === 'slot' && sel.ref === 'rucksack' ? rucksackUpgradeInfo(this.playerStore.state, c.uid) : null;
     const potionUp = sel.kind === 'potion' ? potionUpgradeInfo(this.playerStore.state, c.uid, sel.stat) : null;
-    const upRow = !!up && (up.reason !== 'max' || !!cell);
-    const rowsBelow = bagUp || potionUp ? 1 : upRow ? 2 : 1;
+    const upRow = !!up && !run && (up.reason !== 'max' || !!cell);
+    const rowsBelow = 1 + Number(upRow) + Number(!!artifact);
     const reserve = rowsBelow * 46 + 6;
-    const area = new ScrollArea(this, x0, 26, w, h - reserve);
-    this.body.add(area);
-    fillItemInfo(this, area, item, { count, potionCharges, up, cell, gems, extraRows, note: gap ? { text: gap, color: COLOR.lose } : undefined });
+    const area = new ScrollArea(this, x0, 48, w - 6, h - reserve - 48);
+    this.details.add(area);
+    fillItemInfo(this, area, item, { count, potionCharges, artifactSettings, up, cell, gems, extraRows, note: gap ? { text: gap, color: COLOR.lose } : undefined });
     const bw = (w - 8) / 2;
-    const yb = 26 + h - 20;
-    if (bagUp) {
-      const upgrade = new Button(this, x0 + w / 2, yb, bagUp.reason === 'max' ? 'Рюкзак · максимум' : `Прокачать · ${bagUp.cost} набор`, {
+    const yb = h - 20;
+    if (artifact && equipSlot !== null) {
+      const locked = run && this.playerStore.state.arenaRun?.inBattle;
+      this.details.add(new Button(this, x0 + w / 2, yb - (upRow ? 92 : 46), 'Настроить триггер', {
         width: w, height: 40, size: 16,
-        onClick: () => this.playerStore.act('upgradeRucksack', c.uid),
-      }).setEnabled(bagUp.ok);
-      attachTooltip(upgrade.hit, () => ({ title: 'Набор кожевника', rows: [['Нужно', '1'], ['Есть', String(bagUp.have)]], note: 'Следующий уровень увеличивает ячейки рюкзака. Содержимое сохраняется.' }));
-      this.body.add(upgrade);
-      return;
+        onClick: () => this.configureArtifact(c, equipSlot, item.name),
+      }).setEnabled(!locked));
     }
     if (potionUp && sel.kind === 'potion') {
       const upgrade = new Button(this, x0 + w / 2, yb, potionUp.reason === 'max' ? 'Зелье · максимум' : `Прокачать · ${potionUp.cost} набор`, {
@@ -892,12 +759,12 @@ export class CharactersScene extends BaseScene {
         const next = levels[Math.min(potionUp.level, levels.length - 1)];
         return { title: 'Набор алхимика', rows: [['Нужно', '1'], ['Есть', String(potionUp.have)]], note: `Флакон: ${next.restoreAmount} куб. за заряд, ${next.charges} зарядов.` };
       });
-      this.body.add(upgrade);
+      this.details.add(upgrade);
       return;
     }
     if (run) {
       // в серии арены снаряжение и рюкзак меняются только через окно рюкзака
-      this.body.add(new Button(this, x0 + w / 2, yb, 'Рюкзак · сменить', {
+      this.details.add(new Button(this, x0 + w / 2, yb, 'Рюкзак · сменить', {
         variant: 'beige', width: w, height: 40, size: 16,
         onClick: () => openRucksack(this, c.uid, { playerStore: this.playerStore }),
       }));
@@ -905,17 +772,18 @@ export class CharactersScene extends BaseScene {
     }
     const yUp = yb - 46;
     if (upRow && target && up) {
-      this.body.add(
-        new Button(this, x0 + bw / 2, yUp, up.reason === 'max' ? 'Макс. уровень' : `Прокачать · ${up.cost}`, {
-          width: bw, height: 40, size: 15,
-          onClick: () => this.playerStore.act('upgradeWeapon', target),
-        }).setEnabled(up.ok),
-      );
-      this.body.add(
+      const label = up.reason === 'max' ? 'Макс. уровень' : `Прокачать · ${up.cost}${item.kind === 'artifact' ? ' набора' : ''}`;
+      const upgrade = new Button(this, x0 + (cell ? bw : w) / 2, yUp, label, {
+        width: cell ? bw : w, height: 40, size: 15,
+        onClick: () => this.playerStore.act(item.kind === 'artifact' ? 'upgradeArtifact' : 'upgradeWeapon', target),
+      }).setEnabled(up.ok);
+      if (item.kind === 'artifact') attachTooltip(upgrade.hit, () => ({ title: getItem(up.resourceId).name, rows: [['Нужно', String(up.cost)], ['Есть', String(up.have)]] }));
+      this.details.add(upgrade);
+      if (cell) this.details.add(
         new Button(this, x0 + w - bw / 2, yUp, cell && cell.reason !== 'max' ? `Ячейка · ${cell.cells}/${cell.max}` : 'Ячеек максимум', {
           variant: 'beige', width: bw, height: 40, size: 15,
           onClick: () => this.playerStore.act('addGemCell', target),
-        }).setEnabled(!!cell?.ok),
+        }).setEnabled(cell.ok),
       );
     }
     const replace = () => (sel.kind === 'slot' ? this.openSlotPicker(c, gear, sel.ref) : sel.kind === 'bag' ? this.openBagPicker(c, sel.cell) : undefined);
@@ -924,8 +792,35 @@ export class CharactersScene extends BaseScene {
       if (sel.kind === 'slot') this.playerStore.act('unequip', c.uid, sel.ref);
       else if (sel.kind === 'bag') this.playerStore.act('takeFromBag', c.uid, sel.cell);
     };
-    this.body.add(new Button(this, x0 + bw / 2, yb, 'Заменить', { variant: 'beige', width: bw, height: 40, size: 16, onClick: replace }));
-    this.body.add(new Button(this, x0 + w - bw / 2, yb, sel.kind === 'bag' ? 'Вынуть' : 'Снять', { variant: 'beige', width: bw, height: 40, size: 16, onClick: remove }));
+    this.details.add(new Button(this, x0 + bw / 2, yb, 'Заменить', { variant: 'beige', width: bw, height: 40, size: 16, onClick: replace }));
+    this.details.add(new Button(this, x0 + w - bw / 2, yb, sel.kind === 'bag' ? 'Вынуть' : 'Снять', { variant: 'beige', width: bw, height: 40, size: 16, onClick: remove }));
+  }
+
+  private configureArtifact(c: CharacterState, slot: number, name: string) {
+    const settings = artifactSettingsOf(c, slot);
+    const available = STATS.filter((stat) => c.blockStats.includes(stat));
+    const m = new Modal(this, { title: name, width: 520, height: 308, closeStyle: 'parchment' });
+    const { content, innerW: w, innerH: h } = m.card;
+    const options = <T extends string>(y: number, title: string, values: readonly T[], label: (value: T) => string, selected: () => T, pick: (value: T) => void) => {
+      content.add(text(this, 0, y, title, { size: 15, color: COLOR.inkQuiet }));
+      const width = (w - 16) / 3;
+      const buttons = values.map((value, i) => new Button(this, width / 2 + (i % 3) * (width + 8), y + 39 + Math.floor(i / 3) * 34, label(value), {
+        width, height: 32, size: 14, variant: value === selected() ? 'wood' : 'beige',
+        onClick: () => {
+          pick(value);
+          buttons.forEach((button, k) => button.setVariant(values[k] === selected() ? 'wood' : 'beige'));
+        },
+      }));
+      content.add(buttons);
+    };
+    options(0, 'Когда уничтожены свои кубы', ARTIFACT_TRIGGERS, (trigger) => `${ARTIFACT_TRIGGER_LABEL[trigger]} · ${ARTIFACT_MANA_COST[trigger]} МН`, () => settings.trigger, (value) => { settings.trigger = value; });
+    options(66, 'Тип кубов для триггера', available, (stat) => STAT_LABEL[stat], () => settings.stat, (value) => { settings.stat = value; });
+    content.add(new Button(this, w / 2, h - 22, 'Сохранить', {
+      width: 210, height: 42, onClick: () => {
+        m.close();
+        this.playerStore.act('setArtifactSettings', c.uid, slot, settings);
+      },
+    }));
   }
 
   /** Что лежит в пресете: руки, артефакты, рюкзак и его ячейки. */
@@ -972,14 +867,16 @@ export class CharactersScene extends BaseScene {
 
   // ───────────── подсказки ─────────────
 
-  private itemTooltip(item: Item, stats: CharacterStats, action?: string): TooltipContent {
-    const rows = itemRows(item).map((r) => [r.label, r.value, r.color] as [string, string, string?]);
+  private itemTooltip(item: Item, stats: CharacterStats, action?: string, settings?: ArtifactSettings): TooltipContent {
+    const rows = itemRows(item, settings).map((r) => [r.label, r.value, r.color] as [string, string, string?]);
     if (item.kind === 'weapon' && item.ability.damage > 0) {
       const d = slotDamage(item, stats);
       rows.unshift(['У этого бойца', fmt1(d.damage), '#c0281e']);
     }
     const gap = requirementGap(item, stats);
-    return withUpgrade({ title: item.name, rows, note: gap > 0 ? this.gapText(item, stats) : action }, item);
+    const hint = gap > 0 ? this.gapText(item, stats) : action;
+    const note = item.kind === 'artifact' ? [itemDescription(item), hint].filter(Boolean).join('\n') : hint;
+    return withUpgrade({ title: item.name, rows, note }, item);
   }
 
   private gapText(item: Item, stats: CharacterStats): string {
@@ -994,29 +891,84 @@ export class CharactersScene extends BaseScene {
 
   // ───────────── подтверждения ─────────────
 
-  private confirmCharacterDisassembly(c: CharacterState, refund: number) {
-    this.confirm('Разобрать персонажа?', `«${c.name}» разберётся на кубы.\nВернётся ${refund} куб. — половина живых.\nСнаряжение уйдёт в инвентарь.`, () => {
-      this.playerStore.act('disassembleCharacter', c.uid);
+  private openSettings(uid: string) {
+    const state = this.playerStore.state;
+    const c = state.characters.find((entry) => entry.uid === uid);
+    if (!c) return;
+    const m = new Modal(this, { title: 'Настройки персонажа', width: 390, height: 286, closeStyle: 'parchment' });
+    const w = m.card.innerW;
+    const edit = new Button(this, w / 2, 68, 'Изменить', {
+      variant: 'beige', width: w, height: 42, size: 18,
+      onClick: () => {
+        m.close();
+        this.go(SCENE.craft, { blueprintId: c.blueprintId, editCharUid: uid } satisfies CraftSceneData);
+      },
+    }).setEnabled(!editLocked(state, uid) && !this.previewBack);
+    attachTooltip(edit.hit, () => ({ title: 'Изменить', note: this.previewBack ? 'Сборка доступна в игре.' : 'Открыть сборку персонажа.' }));
+    m.card.content.add([
+      new Button(this, w / 2, 21, 'Переименовать', {
+        variant: 'beige', width: w, height: 42, size: 18,
+        onClick: () => { m.close(); this.renameCharacter(c); },
+      }),
+      edit,
+      new Button(this, w / 2, 115, 'Разобрать', {
+        variant: 'danger', width: w, height: 42, size: 18,
+        onClick: () => { m.close(); this.confirmCharacterDisassembly(c); },
+      }).setEnabled(!inRun(state, uid)),
+      new Button(this, w / 2, 162, 'Закрыть', {
+        variant: 'beige', width: w, height: 42, size: 18, onClick: () => m.close(),
+      }),
+    ]);
+  }
+
+  private renameCharacter(c: CharacterState) {
+    const m = new Modal(this, { title: 'Переименовать', width: 410, height: 225, closeStyle: 'parchment' });
+    const w = m.card.innerW;
+    const submit = (value: string) => {
+      const name = validName(value);
+      if (!name) return;
+      m.close();
+      if (name !== c.name) this.playerStore.act('renameCharacter', c.uid, name);
+    };
+    const field = new TextField(this, 0, 27, {
+      width: w, value: c.name, maxLength: NAME_MAX, placeholder: 'Имя персонажа',
+      onChange: (value) => ok.setEnabled(!!validName(value)), onSubmit: submit,
+    });
+    const ok = new Button(this, w * 0.75, 101, 'ОК', {
+      width: w / 2 - 5, height: 42, size: 18, onClick: () => submit(field.text),
+    });
+    m.card.content.add([
+      text(this, 0, 3, 'Имя персонажа', { size: 14 }), field, this.settingsBack(m, c.uid, 101), ok,
+    ]);
+    field.focus();
+  }
+
+  private settingsBack(m: Modal, uid: string, y: number) {
+    const w = m.card.innerW;
+    return new Button(this, w * 0.25, y, 'Назад', {
+      variant: 'beige', width: w / 2 - 5, height: 42, size: 18,
+      onClick: () => { m.close(); this.openSettings(uid); },
     });
   }
 
-  private confirm(title: string, body: string, ok: () => void) {
-    const m = new Modal(this, { title, width: 480, height: 280 });
+  private confirmCharacterDisassembly(c: CharacterState) {
+    const m = new Modal(this, { title: 'Разобрать персонажа?', width: 475, height: 248, closeStyle: 'parchment' });
     const w = m.card.innerW;
-    m.card.content.add(text(this, w / 2, 24, body, { size: 16, align: 'center' }).setOrigin(0.5, 0));
-    m.card.content.add(new Button(this, w / 2 - 105, 150, 'Отмена', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
-    m.card.content.add(
-      new Button(this, w / 2 + 105, 150, 'Разобрать', {
-        variant: 'danger',
-        width: 190,
-        height: 48,
-        size: 20,
-        onClick: () => {
-          m.close();
-          ok();
-        },
+    const message = text(this, w / 2, 10, '', { size: 16, align: 'center', wrap: w }).setOrigin(0.5, 0);
+    const update = () => {
+      const current = this.playerStore.state.characters.find((entry) => entry.uid === c.uid) ?? c;
+      message.setText(`Разобрать «${current.name}»?\nВернётся ${characterRefund(current)} куб.\nСнаряжение и содержимое рюкзака перейдут в инвентарь.`);
+    };
+    update();
+    const timer = this.time.addEvent({ delay: 500, loop: true, callback: update });
+    message.once(Phaser.GameObjects.Events.DESTROY, () => timer.remove());
+    m.card.content.add([
+      message, this.settingsBack(m, c.uid, 126),
+      new Button(this, w * 0.75, 126, 'Разобрать', {
+        variant: 'danger', width: w / 2 - 5, height: 42, size: 18,
+        onClick: () => { m.close(); this.playerStore.act('disassembleCharacter', c.uid); },
       }),
-    );
+    ]);
   }
 }
 

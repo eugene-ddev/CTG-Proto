@@ -1,11 +1,16 @@
 import type Phaser from 'phaser';
 import { staminaRegenFor } from '../core/battle';
-import { slotDamage, type CharacterStats } from '../core/character';
+import { artifactSettingsOf, slotDamage, type CharacterStats } from '../core/character';
+import type { CharacterState } from '../core/state';
+import { equipmentAbility } from '../data/catalog';
 import { STAT_LABEL } from '../data/labels';
 import { STATS, type CharacterBlueprint, type Item } from '../data/types';
-import { hintIcon } from './HintIcon';
+import { shade } from '../render/iso';
+import { INFO_ICON_BUTTON_SIZE } from './IconControls';
 import { dottedLine } from './Panel';
 import type { ScrollArea } from './ScrollArea';
+import { statCube } from './StatCube';
+import { COMBAT_STAT_DESCRIPTION, STAT_DESCRIPTION, STAT_ROW_HEIGHT, combatStatRow, statInfoButton } from './StatInfo';
 import { text } from './text';
 import { COLOR, STAT_COLOR, WOOD_COLOR, WOOD_STAT_COLOR, usesWoodTheme } from './theme';
 import { weaponRow } from './WeaponRow';
@@ -20,11 +25,13 @@ interface FighterInfo {
 }
 
 /** Сведения о бойце для правой колонки. */
-export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, gear: FighterInfo) {
+export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, character: CharacterState, gear: FighterInfo) {
   const wood = usesWoodTheme(scene);
   const palette = wood ? WOOD_COLOR : COLOR;
   const statColors = wood ? WOOD_STAT_COLOR : STAT_COLOR;
   const w = area.w;
+  const infoX = w - INFO_ICON_BUTTON_SIZE / 2;
+  const valueX = w - INFO_ICON_BUTTON_SIZE - 6;
   const st = gear.stats;
   const c = area.content;
   let y = 0;
@@ -32,41 +39,63 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, gear: F
     c.add(text(scene, 0, y, label, { size: 12, color: palette.inkQuiet, letterSpacing: 1 }));
     y += 20;
   };
-  const row = (label: string, value: string, color?: string, swatch?: number, hint?: { title: string; note: string }) => {
-    const r = scene.add.container(0, y);
-    let lx = 0;
-    if (swatch !== undefined) {
-      r.add(scene.add.rectangle(0, 8, 10, 10, swatch).setOrigin(0, 0.5).setStrokeStyle(1, 0x000000, 0.35));
-      lx += 16;
-    }
-    r.add(text(scene, lx, 0, label, { size: 13, color: palette.ink }));
-    const valueText = text(scene, w, 0, value, { kind: 'mono', size: 13, color: color ?? palette.ink }).setOrigin(1, 0);
-    r.add(valueText);
-    // пояснение к значению — значок «?» с подсказкой, а не длинный текст в строке
-    if (hint) r.add(hintIcon(scene, w - valueText.width - 12, 8, () => hint));
-    c.add(r);
-    y += 20;
-  };
   const line = () => {
     y += 4;
-    c.add(dottedLine(scene, 0, y, w));
+    c.add(scene.add.container(0, y, [dottedLine(scene, 0, 0, w), scene.add.zone(0, 0, w, 1).setOrigin(0)]));
     y += 8;
   };
-  head('СТАТЫ · КУБЫ · ОЧКИ');
+  head('СТАТЫ');
+  const statSize = 14;
+  const longest = Math.max(...STATS.map((s) => fmt1(st.current[s]).length));
+  const separatorX = valueX - Math.max(3, longest) * 9 - 5;
+  const rowCenter = STAT_ROW_HEIGHT / 2;
   for (const s of STATS) {
+    const count = st.cubes[s];
+    const total = st.current[s];
+    const bonus = total - count;
     const lost = st.base[s] - st.current[s];
-    row(STAT_LABEL[s], `${st.cubes[s]} · ${fmt1(st.current[s])}${lost > 0.01 ? ` (−${fmt1(lost)})` : ''}`, st.cubes[s] ? palette.ink : palette.inkQuiet, statColors[s]);
+    const r = scene.add.container(0, y);
+    const label = STAT_LABEL[s];
+    const number = (x: number, value: string, color: string) => text(scene, x, rowCenter, value, { kind: 'mono', size: statSize, color }).setOrigin(1, 0.5);
+    const color = `#${shade(statColors[s], wood ? 0.53 : 0.68).toString(16).padStart(6, '0')}`;
+    const suffix = bonus > 0.01 ? number(separatorX - 8, ` + ${fmt1(bonus)})`, palette.inkQuiet) : null;
+    const cubes = number(separatorX - 8 - (suffix?.width ?? 0), String(count), color);
+    const cubeX = cubes.x - cubes.width - 8;
+    r.add([
+      text(scene, 0, rowCenter, label, { size: 13, color: palette.ink }).setOrigin(0, 0.5),
+      statCube(scene, cubeX, rowCenter, 11, s), cubes,
+      text(scene, separatorX, rowCenter, '·', { kind: 'mono', size: statSize, color: palette.inkQuiet }).setOrigin(0.5),
+      number(valueX, fmt1(total), '#174d88'),
+      statInfoButton(scene, infoX, rowCenter, {
+        title: label, value: fmt1(total), description: STAT_DESCRIPTION[s],
+        warning: lost > 0.01 ? `Разбитые кубы снизили стату на ${fmt1(lost)}.` : undefined,
+      }),
+    ]);
+    if (suffix) r.add([suffix, number(cubeX - 5, '(', palette.inkQuiet)]);
+    c.add(r);
+    y += STAT_ROW_HEIGHT;
   }
   line();
-  head('В БОЮ');
-  const noCrit = !st.cubes.Strength ? 'Нет живых кубов Силы.' : st.disabled.includes('Luck') ? 'Нет кубов Удачи.' : '';
-  row('Крит', noCrit ? '0%' : pct(st.crit), noCrit ? palette.lose : undefined, undefined, noCrit ? { title: 'Крита нет', note: `${noCrit} Крит работает, пока у бойца есть хотя бы один живой куб Силы и кубы Удачи.` } : undefined);
-  row('Уворот', st.cubes.Dexterity ? pct(st.dodge) : '0%', st.cubes.Dexterity ? undefined : palette.lose, undefined,
-    st.cubes.Dexterity ? undefined : { title: 'Уворота нет', note: 'Нет живых кубов Ловкости. Уворот работает, пока у бойца есть хотя бы один живой куб Ловкости.' });
+  head('БОЙ');
+  const noCrit = !st.cubes.Strength ? 'Нет живых кубов Силы.' : st.disabled.includes('Luck') ? 'Нет кубов Удачи.' : undefined;
+  const noDodge = st.cubes.Dexterity ? undefined : 'Нет живых кубов Ловкости.';
   const regen = staminaRegenFor(st.maxStamina);
-  row('Выносливость', `${fmt1(st.maxStamina)} (${regen >= st.maxStamina ? 'вся за ход' : `+${fmt1(regen)}/ход`})`, st.maxStamina > 0 ? undefined : palette.lose);
-  row('Мана', `${fmt1(st.maxMana)} (+2/ход)`);
-  row('Броня режет', pct(st.armorAbsorb));
+  const combatStats = [
+    { title: 'Крит', value: noCrit ? '0%' : pct(st.crit), description: COMBAT_STAT_DESCRIPTION.Crit, warning: noCrit },
+    { title: 'Уворот', value: noDodge ? '0%' : pct(st.dodge), description: COMBAT_STAT_DESCRIPTION.Dodge, warning: noDodge },
+    {
+      title: 'Выносливость', value: `${fmt1(st.maxStamina)} (${regen >= st.maxStamina ? 'вся за ход' : `+${fmt1(regen)}/ход`})`,
+      description: `${COMBAT_STAT_DESCRIPTION.Stamina} В скобках указано, сколько восстанавливается за ход.`,
+      valueColor: st.maxStamina > 0 ? undefined : palette.lose,
+    },
+    { title: 'Мана', value: `${fmt1(st.maxMana)} на бой`, description: COMBAT_STAT_DESCRIPTION.Mana },
+    { title: 'Броня режет', value: pct(st.armorAbsorb), description: COMBAT_STAT_DESCRIPTION.Armor },
+  ];
+  for (const info of combatStats) {
+    const { row, height } = combatStatRow(scene, y, w, info);
+    c.add(row);
+    y += height;
+  }
   line();
   head('УДАРЫ И АРТЕФАКТЫ');
   let any = false;
@@ -74,20 +103,20 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, gear: F
     const item = gear.itemAt(i);
     if (!item || (item.kind !== 'weapon' && item.kind !== 'artifact')) return;
     any = true;
-    const a = item.ability;
+    const settings = item.artifact ? artifactSettingsOf(character, i) : undefined;
+    const a = equipmentAbility(item, settings?.trigger);
     const hit = a.type !== 'ApplyEffect' && a.damage > 0;
     const dmg = hit ? slotDamage(item, st) : null;
     const details: string[] = [];
     if (dmg) details.push(`~${fmt1(dmg.perTurn)}/ход`);
     if (a.staminaCost) details.push(`${a.staminaCost} вын.`);
     if (a.manaCost && dmg) details.push(`${a.manaCost} маны`);
-    const warn = a.manaCost > st.maxMana ? 'не хватит маны — нужен Интеллект' : a.staminaCost > st.maxStamina ? 'не хватит выносливости' : '';
+    const warn = a.manaCost > st.maxMana || (settings && st.cubes.Intelligence === 0) ? 'не хватит маны — нужен Интеллект' : a.staminaCost > st.maxStamina ? 'не хватит выносливости' : '';
     const made = weaponRow(scene, 0, y, w, {
       label: sl.type === 'Hand' ? (sl.isLeftHand ? 'Л' : 'П') : 'А',
       name: item.name,
       level: item.itemLevel,
-      cooldown: a.cooldown,
-      ...(dmg ? { damage: dmg.damage, hits: dmg.hits } : { cost: `${a.manaCost} маны` }),
+      ...(dmg ? { damage: dmg.damage, hits: dmg.hits, cooldown: a.cooldown } : { cost: `${a.manaCost} маны` }),
       ...(details.length ? { details: details.join(' · ') } : {}),
       ...(warn ? { warn } : {}),
     });
@@ -95,9 +124,7 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, gear: F
     y += made.height + 4;
   });
   if (!any) {
-    c.add(text(scene, 0, y, 'Руки пусты — бьёт кулаком (20).', { size: 13, color: palette.inkQuiet }));
-    c.add(text(scene, 0, y + 18, 'Оружие — клик по ячейке руки.', { size: 13, color: palette.inkQuiet }));
-    y += 36;
+    y += area.addLines(0, y, 'Руки пусты — бьёт кулаком (20).\nОружие — клик по ячейке руки.', { size: 13, color: palette.inkQuiet, wrap: w, lineGap: 2 });
   }
   // пояснение про обе руки — в самом низу, под строками оружия
   if (gear.bp.slots.filter((sl, i) => sl.type === 'Hand' && gear.itemAt(i)).length > 1) {

@@ -1,13 +1,13 @@
 import { it } from 'vitest';
 import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
-import { getBlueprint, getItem } from '../../src/data/catalog';
+import { ITEMS, getBlueprint, getItem, outOfRotation } from '../../src/data/catalog';
 import type { CharacterBlueprint, EquipmentItem, Stat } from '../../src/data/types';
 import { createBattle, runToEnd, type FighterInput } from '../../src/core/battle';
 import { botTarget, generateOpponent } from '../../src/core/opponent';
 
 const N = Number(process.env.SIM_N ?? 40);
 const BP = getBlueprint('bp-lobster') as CharacterBlueprint;
-const W = ['rustyDagger', 'rustySword', 'rustyAxe', 'rustyClub', 'rustyHammer'] // копьё и нож вне ротации (0.0.73);
+const W = ITEMS.filter((item) => item.kind === 'weapon' && !outOfRotation(item.id)).map((item) => item.id);
 function build(main: 'Strength' | 'Dexterity', m = 14): Stat[] {
   const other = main === 'Strength' ? 'Dexterity' : 'Strength';
   const counts: Array<[Stat, number]> = [[main, m], ['Armor', 6], ['Stamina', 10], ['Luck', 6], [other, 2]];

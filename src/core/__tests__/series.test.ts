@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ARENA, BLUEPRINTS, START, getBlueprint, maxStackOf } from '../../data/catalog';
+import { ARENA, BLUEPRINTS, OPPONENTS, START, getBlueprint, maxStackOf } from '../../data/catalog';
 import type { CharacterBlueprint, Stat } from '../../data/types';
-import { SERIES_LENGTH, finishFight, markInBattle, opponentDraws, rollSeriesReward, seriesBotLevel, startRun } from '../arena';
-import { generateOpponent } from '../opponent';
+import { applyAction } from '../actions';
+import { finishFight, markInBattle, opponentDraws, rollSeriesReward, seriesBotLevel, snapshotOf, startPvp, startRun } from '../arena';
+import { generateOpponent, recordOpponent } from '../opponent';
+import { fightSetup } from '../fight';
 import { bagSlots, equip } from '../character';
 import { completeCraft } from '../craft';
 import { PARCHMENT_ID, WHETSTONE_ID, addItem, createInitialState, cubeCount, itemCount, type PlayerState } from '../state';
@@ -23,12 +25,13 @@ function ready(): { s: PlayerState; uid: string } {
 const win = (seed: number) => ({ win: true, brokenBlocks: [], enemyBroken: 0, seed });
 
 describe('серия арены: длина и награда', () => {
-  it(`в серии ${SERIES_LENGTH} боя; награда — за победу в последнем, серия закрывается`, () => {
-    expect(SERIES_LENGTH).toBe(3);
+  it('старая серия без длины продолжается до трёх побед и выдаёт прежнюю награду', () => {
     const { s, uid } = ready();
     const cubes0 = cubeCount(s);
-    let st = startRun(s, uid)!;
-    for (let k = 1; k < SERIES_LENGTH; k++) {
+    let st = startRun(s, uid, 42, 3)!;
+    const { length: _length, ...legacyRun } = st.arenaRun!;
+    st = { ...st, arenaRun: legacyRun };
+    for (let k = 1; k < 3; k++) {
       const out = finishFight(markInBattle(st)!, { ...win(k), brokenBlocks: [0] })!;
       expect(out.reward).toBeUndefined();
       expect(out.state.arenaRun).toMatchObject({ fight: k + 1, wins: k });
@@ -40,14 +43,57 @@ describe('серия арены: длина и награда', () => {
     expect(out.state.characters[0].brokenBlocks).toEqual([]);
     expect(out.reward!.items).toHaveLength(1);
     expect(Object.keys(out.state.bags)).toContain('reward.drop'); // награда — из мешка игрока
-    expect(cubeCount(out.state)).toBe(cubes0 + ARENA.reward.cubes);
+    expect(cubeCount(out.state)).toBe(cubes0 + ARENA.reward.byLength[3].cubes);
     for (const e of out.reward!.items) expect(itemCount(out.state, e.itemId)).toBe(e.count);
+  });
+
+  describe.each(['bots', 'players'] as const)('режим %s', (mode) => {
+    const ctx = { seed: 42, now: 1_700_000_000_000 };
+    const rivalOf = (s: PlayerState) => ({ userId: 'u2', name: 'Соперник', rating: 1000, myRating: 1000, snapshot: snapshotOf(s.characters[0]) });
+
+    it('по умолчанию один бой; длина вне списка отклоняется', () => {
+      const { s, uid } = ready();
+      const open = (length?: number) => mode === 'bots'
+        ? applyAction(s, 'startRun', length === undefined ? [uid] : [uid, length], ctx)
+        : startPvp(s, uid, rivalOf(s), ctx.seed, length);
+      expect(open()?.arenaRun?.length).toBe(1);
+      expect(open(2)).toBeNull();
+    });
+
+    it.each([[1, 50, 1], [3, 100, 1], [5, 200, 2]] as const)('серия на %i боёв выдаёт %i кубов и %i бросков', (length, cubes, rolls) => {
+      const { s, uid } = ready();
+      const rival = rivalOf(s);
+      const initial = { ...s, bags: { 'reward.drop': { deck: ['fireGem', 'parchment'] } } };
+      let st = (mode === 'bots'
+        ? applyAction(initial, 'startRun', [uid, length], ctx)
+        : startPvp(initial, uid, rival, ctx.seed, length))!;
+      for (let fight = 1; fight <= length; fight++) {
+        expect(st.arenaRun).toMatchObject({ length, fight });
+        const out = finishFight(markInBattle(st)!, win(fight))!;
+        st = out.state;
+        if (fight === length) {
+          expect(st.arenaRun).toBeNull();
+          const drops = [{ itemId: 'parchment', count: 1 }, { itemId: 'fireGem', count: 1 }].slice(0, rolls);
+          expect(out.reward).toEqual({ cubes, items: drops });
+          expect(cubeCount(st)).toBe(cubeCount(s) + cubes);
+          continue;
+        }
+        expect(out.reward).toBeUndefined();
+        const changedLength = length === 3 ? 5 : 3;
+        if (mode === 'players') {
+          expect(startPvp(st, uid, rival, ctx.seed + fight, changedLength)).toBeNull();
+          st = startPvp(st, uid, rival, ctx.seed + fight)!;
+        } else {
+          expect(applyAction(st, 'startRun', [uid, changedLength], ctx)).toBeNull();
+        }
+      }
+    });
   });
 
   it('поражение в последнем бою — без награды', () => {
     const { s, uid } = ready();
-    let st = startRun(s, uid)!;
-    for (let k = 1; k < SERIES_LENGTH; k++) st = finishFight(markInBattle(st)!, win(k))!.state;
+    let st = startRun(s, uid, 42, 3)!;
+    for (let k = 1; k < 3; k++) st = finishFight(markInBattle(st)!, win(k))!.state;
     const out = finishFight(markInBattle(st)!, { win: false, brokenBlocks: [], enemyBroken: 0, seed: 1 })!;
     expect(out.reward).toBeUndefined();
     expect(cubeCount(out.state)).toBe(cubeCount(s));
@@ -61,7 +107,7 @@ describe('серия арены: длина и награда', () => {
     let leatherworker = 0;
     let gems = 0;
     for (let seed = 1; seed <= 4000; seed++) {
-      const r = rollSeriesReward(seed);
+      const r = rollSeriesReward(seed, 3);
       expect(r.cubes).toBe(100);
       expect(r.items).toHaveLength(1);
       const [e] = r.items;
@@ -185,8 +231,8 @@ describe('марбл-бэг вне боя (этап 6)', () => {
     let st = s;
     const got: Array<{ itemId: string; count: number }> = [];
     for (let series = 0; series < 20; series++) {
-      st = startRun(st, uid)!;
-      for (let k = 1; k <= SERIES_LENGTH; k++) {
+      st = startRun(st, uid, undefined, 3)!;
+      for (let k = 1; k <= 3; k++) {
         const out = finishFight(markInBattle(st)!, win(series * 10 + k))!;
         st = out.state;
         if (out.reward) got.push(...out.reward.items);
@@ -199,19 +245,19 @@ describe('марбл-бэг вне боя (этап 6)', () => {
   });
 
   it('серия идёт от простого к сложному: уровень оружия бота растёт к последнему бою и не выше, чем у игрока', () => {
-    expect([1, 2, 3].map((fight) => seriesBotLevel(3, fight))).toEqual([1, 2, 3]);
-    expect([1, 2, 3].map((fight) => seriesBotLevel(2, fight))).toEqual([1, 1, 2]);
-    expect([1, 2, 3].map((fight) => seriesBotLevel(1, fight))).toEqual([1, 1, 1]);
+    expect([1, 2, 3].map((fight) => seriesBotLevel(3, fight, 3))).toEqual([1, 2, 3]);
+    expect([1, 2, 3].map((fight) => seriesBotLevel(2, fight, 3))).toEqual([1, 1, 2]);
+    expect([1, 2, 3].map((fight) => seriesBotLevel(1, fight, 3))).toEqual([1, 1, 1]);
     const { s, uid } = ready();
-    let st = startRun({ ...s, characters: s.characters.map((c) => ({ ...c, equipment: c.equipment.map((e) => (e ? { ...e, level: 3 } : e)) })) }, uid, 11)!;
+    let st = startRun({ ...s, characters: s.characters.map((c) => ({ ...c, equipment: c.equipment.map((e) => (e ? { ...e, level: 3 } : e)) })) }, uid, 11, 5)!;
     const levels: number[] = [];
-    for (let k = 1; k <= SERIES_LENGTH; k++) {
+    for (let k = 1; k <= 5; k++) {
       const opp = st.arenaRun!.opp!;
       const bot = generateOpponent(opp.seed, { level: opp.level, exactLevel: opp.exact, draws: opponentDraws(opp) });
       levels.push(Math.max(...bot.weaponLevels.filter((l): l is number => l !== null)));
-      if (k < SERIES_LENGTH) st = finishFight(markInBattle(st)!, win(k))!.state;
+      if (k < 5) st = finishFight(markInBattle(st)!, win(k))!.state;
     }
-    expect(levels).toEqual([1, 2, 3]);
+    expect(levels).toEqual([1, 1, 1, 2, 3]);
   });
 
   it('бот собирается повтором записанных бросков: экран противника и бой видят одного и того же', () => {
@@ -223,6 +269,21 @@ describe('марбл-бэг вне боя (этап 6)', () => {
     expect(a).toEqual(b);
     // мешки сдвинулись: следующий выбор с тем же seed берёт другие шарики
     expect(Object.keys(st.bags).some((k) => k.startsWith('bot.'))).toBe(true);
+  });
+
+  it('сохраняет генерацию бота для старых записей без маны', () => {
+    const { s, uid } = ready();
+    const now = startRun(s, uid, 77)!;
+    const run = now.arenaRun!;
+    expect(run.opp?.allowMana).toBe(true);
+    const me = fightSetup(now)!.me;
+    const cfg = { ...OPPONENTS, allowMana: false };
+    const options = { level: run.opp!.level, category: lobster.category, exactLevel: true, cfg };
+    const seed = 9;
+    const legacy = { seed, level: options.level, exact: true, draws: recordOpponent({}, seed, options) };
+    const expected = generateOpponent(seed, { ...options, player: me, draws: opponentDraws(legacy) });
+    expect(fightSetup({ ...now, arenaRun: { ...run, opp: legacy } })?.opp).toEqual(expected);
+    expect(expected.equipment.some((item) => item?.kind === 'artifact')).toBe(false);
   });
 
   it('боты: главная стата — из мешка, без повторов, пока не выпадут все', () => {

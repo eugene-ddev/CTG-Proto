@@ -1,24 +1,20 @@
 // «Соперники»: список игроков для боя. Бой идёт с активным бойцом соперника (со снимком — хозяин может быть не
 // в игре); у каждого — сколько рейтинга даст победа и сколько отнимет поражение.
+import { rivalRow, RIVAL_ROW_HEIGHT } from '../ui/RivalRow';
 import Phaser from 'phaser';
-import { SERIES_LENGTH, activeCharacter } from '../core/arena';
-import { itemOf } from '../core/character';
-import { getBlueprint, hasBlueprint, hasItem } from '../data/catalog';
-import type { CharacterBlueprint } from '../data/types';
+import { activeCharacter, lossRule, seriesLength } from '../core/arena';
+import type { SeriesLength } from '../data/types';
 import { store } from '../game/store';
-import { net, type Rival, type RivalList } from '../net/client';
+import { net, type RivalList } from '../net/client';
 import { Button } from '../ui/Button';
+import { PVP_LOSS_WARNING } from '../ui/PvpDialogs';
 import { Card } from '../ui/Panel';
 import { Pager } from '../ui/Pager';
-import { VoxelView } from '../ui/VoxelView';
-import { skinColorOf, skinPatternOf } from '../data/skins';
 import { text } from '../ui/text';
-import { WOOD_COLOR as COLOR, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { BaseScene } from './BaseScene';
 import { SCENE, type OpponentSceneData } from './keys';
 
-const ROW_H = 92;
-const PER_PAGE = 4;
+const PER_PAGE = 3;
 
 export class RivalsScene extends BaseScene {
   private page = 0;
@@ -32,22 +28,20 @@ export class RivalsScene extends BaseScene {
     this.busy = false;
     const s = store.state;
     const run = s.arenaRun?.mode === 'players' ? s.arenaRun : null;
+    const length = run ? seriesLength(run) : this.selectedSeriesLength;
     // соперник уже выбран — к нему
     if (run?.opp) return void this.scene.start(SCENE.opponent, { charUid: run.charUid } satisfies OpponentSceneData);
     const c = activeCharacter(s);
     this.setupScreen({
       title: 'Соперники',
-      kicker: run ? `Бой с игроками · бой ${run.fight} из ${SERIES_LENGTH} · побед ${run.wins}` : `Бой с игроками · серия из ${SERIES_LENGTH} боёв`,
-      subtitle: `твой рейтинг ${store.arena.rating} · победил — забираешь лут соперника и рейтинг, проиграл — теряешь оружие, содержимое рюкзака и рейтинг`,
+      kicker: run ? `Бой с игроками · бой ${run.fight} из ${length} · побед ${run.wins}` : `Бой с игроками · боёв в серии ${length}`,
+      subtitle: `Твой рейтинг ${store.arena.rating}${lossRule('players') === 'drop' ? ` · ${PVP_LOSS_WARNING}` : ''}`,
       back: run ? null : SCENE.menu,
     });
     if (run) {
-      new Button(this, 150, 676, 'Забрать и выйти', {
+      new Button(this, 150, 676, 'Выйти с арены', {
         variant: 'beige', width: 220, height: 50, size: 18,
-        onClick: () => {
-          store.act('endRun');
-          this.go(SCENE.menu);
-        },
+        onClick: () => this.leavePvpRun(),
       });
     }
     const card = new Card(this, 140, 150, 1000, 500, { title: 'Выбери соперника', aside: c ? `твой боец · ${c.name}` : '' });
@@ -60,17 +54,17 @@ export class RivalsScene extends BaseScene {
     net.opponents().then(
       (list) => {
         store.setArena(list.me);
-        if (this.scene.isActive()) (note.destroy(), this.renderList(card, list, c.uid));
+        if (this.scene.isActive()) (note.destroy(), this.renderList(card, list, c.uid, length));
       },
       (e: Error) => this.scene.isActive() && note.setText(e.message),
     );
   }
 
-  private renderList(card: Card, list: RivalList, charUid: string) {
+  private renderList(card: Card, list: RivalList, charUid: string, length: SeriesLength) {
     const body = this.add.container(0, 0);
     card.content.add(body);
     const w = card.innerW;
-    const pager = new Pager(this, w / 2, card.innerH - 16, (p) => { this.page = p; draw(); });
+    const pager = new Pager(this, w / 2, card.innerH - 20, (p) => { this.page = p; draw(); });
     card.content.add(pager);
     const draw = () => {
       body.removeAll(true);
@@ -81,46 +75,19 @@ export class RivalsScene extends BaseScene {
         body.add(text(this, w / 2, 190, 'Других игроков с бойцом пока нет.\nОткрой игру вторым игроком: добавь ?profile=имя в адрес страницы.', { size: 16, align: 'center' }).setOrigin(0.5));
         return;
       }
-      list.opponents.slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((r, k) => this.row(body, r, k * ROW_H, w, charUid));
+      list.opponents.slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((r, k) => rivalRow(this, body, r, k * RIVAL_ROW_HEIGHT, w, () => this.challenge(r.userId, charUid, length)));
     };
     draw();
   }
 
-  /** Строка соперника: модель бойца, имя и рейтинг, оружие, изменение рейтинга, «Вызвать». */
-  private row(body: Phaser.GameObjects.Container, r: Rival, y: number, w: number, charUid: string) {
-    const snap = r.snapshot;
-    const known = hasBlueprint(snap.blueprintId);
-    if (known) {
-      const bp = getBlueprint(snap.blueprintId) as CharacterBlueprint;
-      body.add(new VoxelView(this, 52, y + 42, { blocks: bp.blocks, width: 92, height: 72, maxBlockPx: 11, yaw: 270, colorOf: (i) => skinColorOf(snap.blueprintId, snap.skinId, i) ?? STAT_COLOR[snap.blockStats[i]], pattern: skinPatternOf(snap.blueprintId, snap.skinId) }));
-    }
-    body.add(text(this, 116, y + 6, r.name, { kind: 'display', size: 24 }));
-    body.add(text(this, 116, y + 38, `рейтинг ${r.rating} · побед ${r.wins} · поражений ${r.losses}`, { size: 13, color: COLOR.inkQuiet }));
-    const weapons = snap.equipment.filter((e): e is NonNullable<typeof e> => !!e && hasItem(e.itemId)).map((e) => itemOf(e).name);
-    const fighter = `${snap.charName}${known ? ` · ${getBlueprint(snap.blueprintId).name} · ${snap.blockStats.length} куб.` : ''} · ${weapons.length ? weapons.join(', ') : 'без оружия'}`;
-    body.add(text(this, 116, y + 58, fighter, { size: 13, wrap: w - 116 - 330 }));
-    // сколько рейтинга за победу и за поражение
-    body.add(text(this, w - 300, y + 14, 'победа', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    body.add(text(this, w - 300, y + 30, `+${r.winDelta}`, { kind: 'mono', size: 24, weight: 700, color: COLOR.win }).setOrigin(0.5, 0));
-    body.add(text(this, w - 220, y + 14, 'поражение', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    body.add(text(this, w - 220, y + 30, `${r.loseDelta}`, { kind: 'mono', size: 24, weight: 700, color: COLOR.lose }).setOrigin(0.5, 0));
-    body.add(
-      new Button(this, w - 80, y + 42, 'Вызвать', {
-        width: 150, height: 50, size: 20,
-        onClick: () => {
-          if (this.busy) return;
-          this.busy = true;
-          void store.call(() => net.challenge(r.userId, charUid)).then((ok) => {
-            this.busy = false;
-            if (!this.scene.isActive()) return;
-            if (ok) this.go(SCENE.opponent, { charUid } satisfies OpponentSceneData);
-            else this.cameras.main.shake(120, 0.003);
-          });
-        },
-      }),
-    );
-    const line = this.add.graphics();
-    line.fillStyle(0x6b4a2a, 0.35).fillRect(0, y + ROW_H - 8, w, 1);
-    body.add(line);
+  private challenge(userId: string, charUid: string, length: SeriesLength) {
+    if (this.busy) return;
+    this.busy = true;
+    void store.call(() => net.challenge(userId, charUid, length)).then((ok) => {
+      this.busy = false;
+      if (!this.scene.isActive()) return;
+      if (ok) this.go(SCENE.opponent, { charUid } satisfies OpponentSceneData);
+      else this.cameras.main.shake(120, 0.003);
+    });
   }
 }

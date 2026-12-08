@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { COMBAT, getItem } from '../../data/catalog';
-import { STATS, type EquipmentItem, type Stat } from '../../data/types';
+import { STATS, type EquipmentItem, type Stat, type Vec3 } from '../../data/types';
 import {
   BLOCK_DURABILITY, CRIT_MULTIPLIER, DEFAULT_TARGET, FIST, perkOf, MAX_TURNS, applyEffect, createBattle, createFighter, normalizeTarget, runToEnd, step, digGoal, digPreview,
-  digTarget, useArtifact, canUseArtifact, cubesToDisable, critOf, damageBlock, dodgeOf, slotDamageValue, staminaRegenOf, STAMINA_REGEN, THRESHOLDS, type FighterInput, type BattleState, type Fighter,
+  digTarget, cubesToDisable, critOf, damageBlock, dodgeOf, slotDamageValue, staminaRegenOf, STAMINA_REGEN, THRESHOLDS, type FighterInput, type BattleState, type Fighter,
 } from '../battle';
 import { OPPONENT_PRESETS, generateOpponent, opponentFromPreset } from '../opponent';
 import { createRng } from '../rng';
-import { damageCondition } from '../character';
+import { chainDepth, spreadCells } from '../spread';
+import { DAMAGE_LEVEL, damageCondition, damageScaling } from '../character';
 
 const stats38: Stat[] = [...Array(13).fill('Strength'), ...Array(13).fill('Dexterity'), ...Array(12).fill('Stamina')];
 const item = (id: string) => getItem(id) as EquipmentItem;
@@ -36,6 +37,34 @@ describe('бой', () => {
     expect(step(b)[0]).toEqual({ t: 'turn', turn: 1, side: 'player' });
     expect(step(b)[0]).toEqual({ t: 'turn', turn: 2, side: 'enemy' });
   });
+  it('ручной ход выбирает сторону и только один слот', () => {
+    const b = createBattle(1, me(), me());
+    const right = step(b, { side: 'enemy', slot: 1 });
+    const left = step(b, { side: 'enemy', slot: 0 });
+    expect(right[0]).toEqual({ t: 'turn', turn: 1, side: 'enemy' });
+    expect(right.filter((e) => e.t === 'attack')).toEqual([expect.objectContaining({ side: 'enemy', slot: 1 })]);
+    expect(left.filter((e) => e.t === 'attack')).toEqual([expect.objectContaining({ side: 'enemy', slot: 0 })]);
+    expect(b.player.stamina).toBe(b.player.maxStamina);
+  });
+  it('ручной ход без атаки продвигает восстановление и откат выбранной стороны', () => {
+    const b = createBattle(1, me(), me());
+    b.enemy.slots[0].cooldown = 2;
+    b.enemy.stamina = 0;
+    expect(step(b, { side: 'enemy', slot: null })).toEqual([{ t: 'turn', turn: 1, side: 'enemy' }]);
+    expect(b.enemy.slots[0].cooldown).toBe(1);
+    expect(b.enemy.stamina).toBe(Math.min(b.enemy.maxStamina, staminaRegenOf(b.enemy)));
+  });
+  it('ручной запуск артефакта расходует ману один раз и минует порог разбитых кубов', () => {
+    const actor = me([null, null, item('doubleDamageArtifact')]);
+    actor.blockStats = stats38.map((stat, i) => i < 5 ? 'Intelligence' : stat);
+    const b = createBattle(1, actor, me());
+    expect(step(b, { side: 'player', slot: 2 })).toContainEqual(expect.objectContaining({ t: 'artifact', side: 'player', slot: 2 }));
+    expect(b.player.mana).toBe(b.player.maxMana - b.player.slots[2].ability!.manaCost);
+    expect(b.player.slots[2].artifact!.remaining).toBe(b.player.slots[2].artifact!.charges);
+    const remaining = b.player.mana;
+    expect(step(b, { side: 'player', slot: 2 }).some((e) => e.t === 'artifact')).toBe(false);
+    expect(b.player.mana).toBe(remaining);
+  });
   it('разбитый куб снимает 1 очко своей статы', () => {
     const b = createBattle(1, me(), generateOpponent(1));
     const p = b.player;
@@ -54,23 +83,7 @@ describe('бой', () => {
     const atk = b.log.find((e) => e.t === 'attack');
     expect(atk && atk.t === 'attack' && atk.weapon).toBe('Кулак');
   });
-  it('щит: физический урон 0, владелец не атакует; истекает на его ходу', () => {
-    const shieldArt = item('magicShieldArtifact');
-    // артефакту нужны кубы Интеллекта: без них Интеллект отключён с начала боя
-    const withInt: Stat[] = [...stats38.slice(0, 34), ...Array(4).fill('Intelligence')];
-    const b = createBattle(3, { ...me([item('rustyAxe'), null, shieldArt, null, null]), blockStats: withInt }, generateOpponent(2));
-    b.player.maxMana = b.player.mana = 50;
-    step(b); // ход игрока
-    expect(useArtifact(b, 'player', 2)).toBe(true);
-    expect(useArtifact(b, 'player', 2)).toBe(false); // кулдаун
-    const before = b.player.blocks.map((x) => x.hp).join();
-    const ev = step(b); // ход противника — бьёт в щит
-    expect(ev.some((e) => e.t === 'attack' && e.outcome === 'shield') || ev.some((e) => e.t === 'skip')).toBe(true);
-    expect(b.player.blocks.map((x) => x.hp).join()).toBe(before);
-    step(b); // ход игрока — щит истёк в начале хода, атака проходит
-    expect(b.player.effects.some((e) => e.id === 'shield')).toBe(false);
-  });
-  it('горение тикает, расползается и гаснет вместе с блоком', () => {
+  it('повторное наложение горения обновляет эффект без дубля', () => {
     const b = createBattle(11, me(), generateOpponent(1));
     const f = b.player;
     applyEffect(b, f, 'burn', 20);
@@ -79,26 +92,20 @@ describe('бой', () => {
     step(b);
     expect(b.log.some((e) => e.t === 'damage' && e.source === 'burn')).toBe(true);
   });
-  it('горение перекидывается не больше чем на один куб за тик и только на соседний через грань', () => {
-    let spreads = 0;
+  it('горение трижды наносит 60 урона только подожжённому кубу', () => {
     for (let seed = 1; seed <= 40; seed++) {
       const b = createBattle(seed, me(), generateOpponent(1));
-      const f = b.player;
-      const from = 20;
-      applyEffect(b, f, 'burn', from);
-      const ev = step(b); // ход игрока: тик его горения
-      const lit = ev.filter((e) => e.t === 'effect' && e.side === 'player' && e.effect === 'burn' && !e.refreshed);
-      expect(lit.length).toBeLessThanOrEqual(1);
-      for (const e of lit) {
-        if (e.t !== 'effect' || e.block === null) continue;
-        const p = f.blocks[from].pos;
-        const q = f.blocks[e.block].pos;
-        expect(Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2])).toBeCloseTo(1, 6);
-        spreads++;
+      const cube = b.player.blocks[20];
+      cube.hp = cube.maxHp = 200;
+      applyEffect(b, b.player, 'burn', cube.index);
+      for (let turn = 0; turn < 3; turn++) {
+        step(b, { side: 'player', slot: null });
       }
+      const ticks = b.log.filter((event) => event.t === 'damage' && event.source === 'burn');
+      expect(ticks).toMatchObject(Array.from({ length: 3 }, () => ({ block: cube.index, damage: 60 })));
+      expect(b.log.filter((event) => event.t === 'effect' && event.effect === 'burn')).toHaveLength(1);
+      expect(cube.hp).toBe(20);
     }
-    expect(spreads).toBeGreaterThan(0);
-    expect(spreads).toBeLessThan(40);
   });
   it('противники — пресеты Sandbox: кубы подряд по статам, оружие и камни, свой порядок атаки', () => {
     const o = opponentFromPreset(OPPONENT_PRESETS[1]);
@@ -179,17 +186,6 @@ describe('пороги стат', () => {
     expect(slotDamageValue(p, axe) / before).toBeCloseTo(damageCondition(str0, p.stats.Strength) * THRESHOLDS.strengthWeaponMultiplier, 5);
   });
 
-  it('Интеллект: артефакты не работают', () => {
-    const blockStats: Stat[] = [...Array(4).fill('Intelligence'), ...stats38.slice(4)];
-    const shield = item('magicShieldArtifact');
-    const b = createBattle(1, { ...me([null, null, shield, null, null]), blockStats }, generateOpponent(1));
-    const k = b.player.slots.findIndex((s) => s.item?.id === 'magicShieldArtifact');
-    b.player.mana = 99;
-    expect(canUseArtifact(b, 'player', k)).toBe(true);
-    smash(b, b.player, 'Intelligence', 3);
-    expect(b.player.disabled).toContain('Intelligence');
-    expect(canUseArtifact(b, 'player', k)).toBe(false);
-  });
 });
 
 describe('раскопка', () => {
@@ -278,7 +274,6 @@ describe('схемы ударов', () => {
     return b;
   };
   const hitsOf = (b: BattleState) => b.log.filter((e): e is Extract<typeof e, { t: 'damage' }> => e.t === 'damage' && e.side === 'enemy' && e.source === 'attack');
-  const xy = (f: Fighter, i: number) => [Math.round(f.blocks[i].pos[0]), Math.round(f.blocks[i].pos[1])];
 
   it('precise: остаток — цепочкой вглубь своего столбика, без ограничения дальности (0.0.73)', () => {
     const z = (f: Fighter, i: number) => Math.round(f.blocks[i].pos[2]);
@@ -307,77 +302,115 @@ describe('схемы ударов', () => {
 
   const zAt = (f: Fighter, i: number) => Math.round(f.blocks[i].pos[2]);
 
-  it('pierce: остаток идёт вглубь того же столбика, не дальше depth клеток', () => {
-    const b = setup('rustySpear', 200);
-    step(b);
-    const h = hitsOf(b);
-    const col = b.enemy.colOf[h[0].block];
-    expect(h.slice(1).every((e) => b.enemy.colOf[e.block] === col)).toBe(true);
-    expect(h.slice(1).every((e) => zAt(b.enemy, h[0].block) - zAt(b.enemy, e.block) <= 2)).toBe(true);
-  });
-
-  it('pierce: через пустоту дальше depth клеток не достаёт, внутри дальности — проходит насквозь', () => {
-    // столбик из 4+ кубов подряд; остальные кубы цели разбиты — цель только в нём
-    const probe = setup('rustySpear', 200);
+  it('копьё минует два живых куба перед целью и переносит остаток на одну клетку за ней', () => {
+    const probe = setup('rustySpear', 500);
     const col = probe.enemy.columns.find((c) => c.length >= 4 && c.slice(0, 4).every((j, k) => k === 0 || zAt(probe.enemy, c[k - 1]) - zAt(probe.enemy, j) === 1))!;
     expect(col).toBeDefined();
-    const run = (dead: number[]) => {
-      const b = setup('rustySpear', 200);
-      b.enemy.blocks.forEach((x) => (x.alive = col.includes(x.index) && !dead.includes(x.index)));
-      b.enemy.aliveBlocks = b.enemy.blocks.filter((x) => x.alive).length;
+    const run = (goal: number, dead: number[] = [], burn = false) => {
+      const b = setup('rustySpear', 500);
+      const alive = col.slice(0, 4).filter((i) => !dead.includes(i));
+      b.player.target = normalizeTarget(['Intelligence']);
+      for (const cube of b.enemy.blocks) {
+        cube.alive = alive.includes(cube.index);
+        cube.stat = cube.index === goal ? 'Intelligence' : 'Armor';
+      }
+      b.enemy.aliveBlocks = alive.length;
+      if (burn) b.player.slots[0].ability = { ...b.player.slots[0].ability!, effects: ['burn'] };
+      expect(digPreview(b.player.target, b.enemy, 1, 'pierce')).toEqual([goal === col[3] ? col[0] : goal]);
       step(b);
+      if (burn) expect(b.log.some((event) => event.t === 'effect' && event.side === 'enemy')).toBe(false);
       return hitsOf(b).map((e) => e.block);
     };
-    expect(run([col[1], col[2]])).toEqual([col[0]]); // за целью 2 пустые клетки, следующий куб в 3 — не достаёт
-    expect(run([col[1]])).toEqual([col[0], col[2]]); // пустая клетка внутри дальности — насквозь
+    expect(run(col[2])).toEqual([col[2], col[3]]);
+    expect(run(col[3])).toEqual([col[0], col[1]]);
+    expect(run(col[0], [col[1]])).toEqual([col[0]]);
+    expect(run(col[2], [], true)).toEqual([col[2], col[3]]);
   });
 
-  it('cleave: остаток делится между передними кубами соседних столбиков по ряду', () => {
-    const b = setup('rustySword', 200);
-    step(b);
-    const h = hitsOf(b);
-    const [x, y] = xy(b.enemy, h[0].block);
-    for (const e of h.slice(1)) {
-      const [ex, ey] = xy(b.enemy, e.block);
-      expect(ey).toBe(y);
-      expect(Math.abs(ex - x)).toBe(1);
-      expect(Math.abs(zAt(b.enemy, e.block) - zAt(b.enemy, h[0].block))).toBeLessThanOrEqual(1); // вплотную
-    }
-    expect(h.length - 1).toBeLessThanOrEqual(2);
-  });
-
-  it('crush: крест на передней грани и куб за целью — до 5 кубов', () => {
-    const b = setup('rustyHammer', 400);
-    step(b);
-    const h = hitsOf(b);
-    expect(h.length).toBeGreaterThan(1);
-    expect(h.length - 1).toBeLessThanOrEqual(5);
-    // все цели — вплотную к первой: соседний столбик по кресту с |Δz| ≤ 1 или клетка прямо позади
-    const [x, y] = xy(b.enemy, h[0].block);
-    const z0 = zAt(b.enemy, h[0].block);
-    for (const e of h.slice(1)) {
-      const [ex, ey] = xy(b.enemy, e.block);
-      const dz = zAt(b.enemy, e.block) - z0;
-      const behind = ex === x && ey === y && dz === -1;
-      const side = Math.abs(ex - x) + Math.abs(ey - y) === 1 && Math.abs(dz) <= 1;
-      expect(behind || side).toBe(true);
+  it.each([
+    [1, 3, 19],
+    [2, 4, 15],
+    [3, 4, 16],
+  ])('кинжал ур. %i: %i укола по %i одной серией в любой руке', (level, hits, damage) => {
+    const dagger = { ...item('rustyDagger'), itemLevel: level };
+    const sword = item('rustySword');
+    for (const [main, off] of [[dagger, null], [null, dagger], [sword, dagger], [dagger, dagger]]) {
+      const b = createBattle(3, me([main, off, null, null, null]), me([null, null, null, null, null]));
+      b.enemy.disabled.push('Dexterity');
+      const stamina = b.player.stamina;
+      const events = step(b);
+      const scaled = damage * damageScaling(b.player.entryStats.Dexterity, DAMAGE_LEVEL);
+      for (const [slot, weapon] of [main, off].entries()) {
+        if (weapon !== dagger) continue;
+        const attacks = events.filter((e): e is Extract<typeof e, { t: 'attack' }> => e.t === 'attack' && e.side === 'player' && e.slot === slot);
+        expect(attacks).toHaveLength(hits);
+        for (const attack of attacks) expect(attack.damage).toBeCloseTo(scaled, 8);
+        expect(b.player.slots[slot].cooldown).toBe(1);
+      }
+      const spent = (main === dagger ? 1 : main?.ability.staminaCost ?? 0) + (off === dagger ? 1 : 0);
+      expect(b.player.stamina).toBe(stamina - spent);
     }
   });
 
-  it('кинжал: 2 удара за ход, стамина и кулдаун — один раз', () => {
-    const d = item('rustyDagger');
-    expect(d.ability.hits).toBe(2);
-    const b = createBattle(3, me([d, null, null, null, null]), generateOpponent(3));
-    const st = b.player.stamina;
-    step(b);
-    const atk = b.log.filter((e) => e.t === 'attack' && e.side === 'player');
-    expect(atk).toHaveLength(2);
-    expect(b.player.stamina).toBe(Math.min(b.player.maxStamina, st + staminaRegenOf(b.player)) - d.ability.staminaCost);
-    expect(b.player.slots[0].cooldown).toBe(d.ability.cooldown);
+  it.each([[1, 3], [2, 4], [3, 4]])('кинжал ур. %i: одна проверка уворота на %i укола', (itemLevel, hits) => {
+    const dagger = { ...item('rustyDagger'), itemLevel };
+    for (const evade of [true, false]) {
+      const b = createBattle(3, me([dagger]), me([]));
+      const stamina = b.player.stamina;
+      expect(dodgeOf(b.enemy)).toBeGreaterThan(0);
+      // При повторной проверке следующий шарик дал бы противоположный исход.
+      b.enemy.bags.dodge.marbles = [!evade, evade];
+      const events = step(b);
+      const attacks = events.filter((event) => event.t === 'attack');
+      expect(attacks.map((event) => event.outcome)).toEqual(evade ? ['evade'] : Array(hits).fill('hit'));
+      expect(events.filter((event) => event.t === 'damage' && (evade || !event.spread))).toHaveLength(evade ? 0 : hits);
+      expect(b.enemy.bags.dodge.marbles).toEqual([!evade]);
+      expect(b.player.stamina).toBe(stamina - dagger.ability.staminaCost);
+      expect(b.player.slots[0].cooldown).toBe(dagger.ability.cooldown);
+    }
+  });
+
+  it('при двух кинжалах уворот первой серии не отменяет вторую', () => {
+    const dagger = item('rustyDagger');
+    const b = createBattle(3, me([dagger, dagger]), me([]));
+    b.enemy.bags.dodge.marbles = [false, true];
+    const attacks = step(b).filter((event) => event.t === 'attack');
+    expect(attacks.map(({ slot, outcome }) => [slot, outcome])).toEqual([[0, 'evade'], [1, 'hit'], [1, 'hit'], [1, 'hit']]);
+    expect(b.enemy.bags.dodge.marbles).toEqual([]);
   });
 });
 
 describe('две руки (0.0.54)', () => {
+  it.each([[1, 4, 1], [2, 4, 1], [3, 3, 2]])('два меча ур. %i за %i выносливости каждый: %i атаки при запасе 7', (itemLevel, cost, attacks) => {
+    const sword = { ...item('rustySword'), itemLevel };
+    const brokenBlocks = stats38.flatMap((stat, i) => stat === 'Stamina' ? [i] : []).slice(2);
+    const b = createBattle(4, { ...me([sword, sword]), brokenBlocks }, generateOpponent(4));
+    expect(b.player.maxStamina).toBe(7);
+    expect(b.player.slots.slice(0, 2).map((slot) => slot.ability?.staminaCost)).toEqual([cost, cost]);
+    expect(step(b).filter((event) => event.t === 'attack')).toHaveLength(attacks);
+  });
+
+  it('меч и кинжал помещаются в базовый запас выносливости в любом порядке', () => {
+    const sword = item('rustySword'), dagger = item('rustyDagger');
+    for (const equipment of [[sword, dagger], [dagger, sword]]) {
+      const input = me(equipment);
+      input.blockStats = stats38.map((stat) => stat === 'Stamina' ? 'Armor' : stat);
+      const b = createBattle(4, input, generateOpponent(4));
+      expect(b.player.maxStamina).toBe(5);
+      const attacks = step(b).filter((event) => event.t === 'attack');
+      expect(new Set(attacks.map((event) => event.slot))).toEqual(new Set([0, 1]));
+      expect(b.player.stamina).toBe(0);
+    }
+  });
+
+  it('снижение расхода не меняет атаку одиночного кинжала при базовой выносливости', () => {
+    const dagger = item('rustyDagger');
+    const previous = { ...dagger, ability: { ...dagger.ability, staminaCost: 3 } };
+    const blockStats = stats38.map((stat) => stat === 'Stamina' ? 'Armor' : stat);
+    const fight = (weapon: EquipmentItem) => runToEnd(createBattle(4, { ...me([weapon]), blockStats }, generateOpponent(4)));
+    expect(fight(dagger).log).toEqual(fight(previous).log);
+  });
+
   it('обе готовые руки бьют за ход, стамина — за каждую; кулдауны свои', () => {
     const axe = item('rustyAxe'), sword = item('rustySword');
     const b = createBattle(4, me([axe, sword, null, null, null]), generateOpponent(4));
@@ -420,13 +453,12 @@ describe('свойства уровня оружия (этап 8)', () => {
     return b;
   };
   const hitsOf = (b: BattleState) => b.log.filter((e): e is Extract<typeof e, { t: 'damage' }> => e.t === 'damage' && e.side === 'enemy' && e.source === 'attack');
-  const xyz = (f: Fighter, i: number) => f.blocks[i].pos.map((v) => Math.round(v));
   const atkOf = (b: BattleState) => b.log.find((e): e is Extract<typeof e, { t: 'attack' }> => e.t === 'attack' && e.side === 'player')!;
 
-  it('ур. 1 — без свойств; ур. 2–3 — из combat.json; выше 3 считается как 3', () => {
-    expect(perkOf({ id: 'rustyDagger', itemLevel: 1 })).toEqual({});
-    expect(perkOf({ id: 'rustyDagger', itemLevel: 2 })).toEqual({ armorIgnore: 1, hits: 3, damageMultiplier: 0.67 });
-    expect(perkOf({ id: 'rustyDagger', itemLevel: 3 })).toEqual({ armorIgnore: 1, critMultiplier: 3, hits: 3, damageMultiplier: 0.7 });
+  it('свойства всех уровней из combat.json; выше 3 считается как 3', () => {
+    expect(perkOf({ id: 'rustyDagger', itemLevel: 1 })).toEqual({ depth: 1 });
+    expect(perkOf({ id: 'rustyDagger', itemLevel: 2 })).toEqual({ depth: 2, armorIgnore: 1, hits: 4, damageMultiplier: 15 / 19 });
+    expect(perkOf({ id: 'rustyDagger', itemLevel: 3 })).toEqual({ depth: 'all', armorIgnore: 1, critMultiplier: 3, hits: 4, damageMultiplier: 16 / 19 });
     expect(perkOf({ id: 'rustyDagger', itemLevel: 10 })).toEqual(perkOf({ id: 'rustyDagger', itemLevel: 3 }));
     expect(perkOf(null)).toEqual({});
   });
@@ -448,10 +480,6 @@ describe('свойства уровня оружия (этап 8)', () => {
     }
   });
 
-  it('кинжал ур. 3: крит ×3, броня не действует (0.0.73 — вместо «пробивает на 1 клетку»)', () => {
-    expect(perkOf({ id: 'rustyDagger', itemLevel: 3 })).toEqual({ armorIgnore: 1, critMultiplier: 3, hits: 3, damageMultiplier: 0.7 });
-  });
-
   it('нож ур. 3: крит ×3 вместо ×' + CRIT_MULTIPLIER, () => {
     const crit = (level: number) => {
       const b = setup('rustyKnife', 8, level);
@@ -465,65 +493,57 @@ describe('свойства уровня оружия (этап 8)', () => {
     expect(crit(3) / crit(2)).toBeCloseTo(3 / CRIT_MULTIPLIER, 5);
   });
 
-  it('копьё ур. 2–3: дальность пробивания 3 и 4 клетки', () => {
-    for (const [level, depth] of [[2, 3], [3, 4]]) {
-      const b = setup('rustySpear', 400, level);
-      step(b);
-      const h = hitsOf(b);
-      expect(h.slice(1).every((e) => b.enemy.colOf[e.block] === b.enemy.colOf[h[0].block])).toBe(true);
-      expect(h.slice(1).every((e) => xyz(b.enemy, h[0].block)[2] - xyz(b.enemy, e.block)[2] <= depth)).toBe(true);
-    }
-  });
-
-  it('меч ур. 2: остаток ещё и вверх/вниз (до 4 соседей); ур. 3 — каждому целиком', () => {
-    const b2 = setup('rustySword', 200, 2);
-    step(b2);
-    const h2 = hitsOf(b2);
-    const [x, y] = xyz(b2.enemy, h2[0].block);
-    expect(h2.length - 1).toBeLessThanOrEqual(4);
-    for (const e of h2.slice(1)) {
-      const [ex, ey] = xyz(b2.enemy, e.block);
-      expect(Math.abs(ex - x) + Math.abs(ey - y)).toBe(1);
-    }
-    // ур. 3: соседям уходит остаток целиком — суммарно больше, чем при делении
-    const total = (level: number) => {
-      const b = setup('rustySword', 14, level);
-      step(b);
-      return hitsOf(b).slice(1).reduce((a, e) => a + e.damage, 0);
-    };
-    expect(total(3)).toBeGreaterThanOrEqual(total(2));
-  });
-
-  it('топор ур. 2: в обе стороны; ур. 3 — ещё и 2 клетки позади', () => {
-    for (const level of [2, 3]) {
-      const b = setup('rustyAxe', 400, level);
-      step(b);
-      const h = hitsOf(b);
-      const [x, y, z] = xyz(b.enemy, h[0].block);
-      expect(h.length - 1).toBeLessThanOrEqual(level === 2 ? 3 : 4);
-      for (const e of h.slice(1)) {
-        const [ex, ey, ez] = xyz(b.enemy, e.block);
-        const behind = ex === x && ey === y && z - ez >= 1 && z - ez <= (level === 2 ? 1 : 2);
-        const side = ey === y && Math.abs(ex - x) === 1;
-        expect(behind || side).toBe(true);
+  it.each([
+    ['rustySword', [3, 5, 7]],
+    ['rustyDagger', [2, 3, Infinity]],
+    ['rustyAxe', [3, 6, 9]],
+    ['rustyHammer', [3, 6, 9]],
+    ['rustyClub', [5, 6, 10]],
+    ['rustySpear', [2, 3, Infinity]],
+  ] as const)('%s: точная форма и количество клеток схемы', (id, counts) => {
+    const weapon = item(id);
+    const pattern = weapon.pattern!;
+    for (const [i, count] of counts.entries()) {
+      const perk = perkOf({ id, itemLevel: i + 1 });
+      const cells = spreadCells(pattern, perk);
+      expect(chainDepth(pattern, perk) === Infinity ? Infinity : cells.length + 1).toBe(count);
+      expect(new Set(cells.map(({ d }) => d.join(','))).size).toBe(cells.length);
+      for (const { d: [x, y, z] } of cells) {
+        switch (id) {
+          case 'rustySword':
+            expect(y === 0 && z === 0 && Math.abs(x) > 0 && Math.abs(x) <= i + 1).toBe(true);
+            break;
+          case 'rustyAxe':
+          case 'rustyHammer': {
+            const [fixed, lateral] = id === 'rustyAxe' ? [x, y] : [y, x];
+            expect(fixed === 0 && Math.abs(lateral) <= 1 && z >= -i && z <= 0 && (z < 0 || lateral !== 0)).toBe(true);
+            break;
+          }
+          case 'rustyClub':
+            expect(z === 0 ? (x === 0 || y === 0) && Math.abs(x + y) <= (i === 2 ? 2 : 1) : i > 0 && x === 0 && y === 0 && z === -1).toBe(true);
+            break;
+          default:
+            expect(x === 0 && y === 0 && z < 0).toBe(true);
+        }
       }
     }
   });
 
-  it('молот ур. 2: крест + диагонали; ур. 3 — ещё и 2 позади', () => {
-    for (const level of [2, 3]) {
-      const b = setup('rustyHammer', 800, level);
-      step(b);
-      const h = hitsOf(b);
-      const [x, y, z] = xyz(b.enemy, h[0].block);
-      expect(h.length - 1).toBeLessThanOrEqual(level === 2 ? 9 : 10);
-      for (const e of h.slice(1)) {
-        const [ex, ey, ez] = xyz(b.enemy, e.block);
-        const behind = ex === x && ey === y && z - ez >= 1 && z - ez <= (level === 2 ? 1 : 2);
-        const ring = Math.max(Math.abs(ex - x), Math.abs(ey - y)) === 1 && Math.abs(ez - z) <= 1;
-        expect(behind || ring).toBe(true);
-      }
-    }
+  it('топор начисляет точный остаток в занятые клетки переднего и заднего ряда', () => {
+    const b = setup('rustyAxe', 400, 2);
+    const target = b.enemy;
+    const points: Vec3[] = [[0, 1, 0], [0, 0, 0], [0, 2, 0], [0, 0, -1], [0, 1, -1], [0, 2, -1], [1, 1, 0], [0, 1, -2]];
+    target.blocks = points.map((pos, index) => ({ ...target.blocks[index], pos, alive: true, stat: index === 0 ? 'Intelligence' : 'Armor' }));
+    target.aliveBlocks = points.length;
+    target.columns = [[0, 4, 7], [1, 3], [2, 5], [6]];
+    target.blockAt = new Map(points.map((pos, index) => [pos.join(','), index]));
+    b.player.target = normalizeTarget(['Intelligence']);
+    step(b);
+    const [impact, ...spread] = hitsOf(b);
+    expect(impact.block).toBe(0);
+    const damage = (impact.damage - BLOCK_DURABILITY) / 2;
+    expect(spread.map((event) => event.block)).toEqual([1, 2, 3, 4, 5]);
+    for (const event of spread) expect(event.damage).toBeCloseTo(event.block < 3 ? damage : damage * COMBAT.weaponLevels.extraShare);
   });
 
   it('булава ур. 2–3: оглушение — цель пропускает ровно один ход', () => {

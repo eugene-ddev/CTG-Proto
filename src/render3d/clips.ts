@@ -289,7 +289,7 @@ export const CLIPS: Record<WeaponStyle, Clip> = {
 const STYLE_BY_ITEM: Record<string, WeaponStyle> = {
   rustySword: 'slash', rustyAxe: 'chop', rustyClub: 'smash', rustyHammer: 'whirl', rustyDagger: 'stab', rustySpear: 'thrust', rustyKnife: 'flick',
 };
-const STYLE_BY_PATTERN: Record<string, WeaponStyle> = { cleave: 'slash', split: 'chop', crush: 'smash', precise: 'stab', pierce: 'thrust', carry: 'punch' };
+const STYLE_BY_PATTERN: Record<string, WeaponStyle> = { cleave: 'slash', split: 'chop', sweep: 'whirl', crush: 'smash', precise: 'stab', pierce: 'thrust', carry: 'punch' };
 
 /** Клип по предмету; незнакомое оружие — по схеме удара; пустая рука — кулак. */
 export function weaponStyleOf(itemId?: string | null, pattern?: string): WeaponStyle {

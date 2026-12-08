@@ -6,6 +6,7 @@ import { Client, Session } from '@heroiclabs/nakama-js';
 import type { ActionCall } from '../core/actions';
 import type { ArenaProfile, FighterSnapshot } from '../core/arena';
 import type { PlayerState } from '../core/state';
+import type { SeriesLength } from '../data/types';
 import type { ActResult } from '../game/store';
 
 /**
@@ -37,6 +38,13 @@ type SessionFields = { token: string; refresh_token: string; expires_at: number;
 /** Версия протокола клиент ↔ сервер: меняется вместе с несовместимыми изменениями RPC. */
 export const PROTOCOL_VERSION = 5;
 
+export interface DevToolsFlags {
+  uiKit: boolean;
+  models: boolean;
+  battleTest: boolean;
+  debug: boolean;
+}
+
 export interface PlayerView {
   state: PlayerState;
   rev: number;
@@ -44,8 +52,7 @@ export interface PlayerView {
   server: string;
   protocol: number;
   shared: { proto: string; digest: string };
-  /** Сервер в режиме отладки: исполняет debug-действия и сброс. */
-  debug: boolean;
+  devTools?: Partial<DevToolsFlags>;
   /** Рейтинг, счёт и журнал нападений. */
   arena: ArenaProfile;
 }
@@ -162,6 +169,11 @@ class Net {
   private readonly client = new Client(SERVER_KEY, HOST, `${PORT}${pagePath}`, SSL, 10000, false);
   private session: Session | null = null;
   private deviceId = read(DEVICE_KEY);
+  private flags: Partial<DevToolsFlags> = {};
+
+  get devTools(): Readonly<Partial<DevToolsFlags>> {
+    return this.flags;
+  }
 
   /** Имя игрока после входа. */
   get playerName(): string {
@@ -182,6 +194,7 @@ class Net {
    * Возвращает состояние игрока с сервера; несовместимые версии клиента и сервера — NetError('version').
    */
   async login(name?: string): Promise<PlayerView> {
+    this.flags = {};
     const fresh = !this.deviceId;
     const deviceId = this.deviceId ?? newDeviceId();
     try {
@@ -200,6 +213,7 @@ class Net {
         `Правила на клиенте и сервере разные (клиент ${__APP_VERSION__} · ${__CORE_DIGEST__}, сервер ${view.shared.proto} · ${view.shared.digest}). В CTG-Proto-Backend: npm run sync-core, затем npm run up.`,
         'version',
       );
+    this.flags = view.devTools ?? {};
     return view;
   }
 
@@ -207,6 +221,7 @@ class Net {
   forget() {
     this.session = null;
     this.deviceId = null;
+    this.flags = {};
     write(DEVICE_KEY, null);
     write(NAME_KEY, null);
   }
@@ -235,7 +250,7 @@ class Net {
   /** Таблица рейтинга: первые места и строки вокруг своего. */
   leaderboard = () => this.rpc<LeaderboardView>('arena/leaderboard', {});
   /** Вызвать игрока: сервер фиксирует снимок его бойца и рейтинги в серии. */
-  challenge = (userId: string, charUid: string) => this.rpc<{ state: PlayerState; rev: number }>('arena/challenge', { userId, charUid });
+  challenge = (userId: string, charUid: string, seriesLength: SeriesLength) => this.rpc<{ state: PlayerState; rev: number }>('arena/challenge', { userId, charUid, seriesLength });
 }
 
 export const net = new Net();

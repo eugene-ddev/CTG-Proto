@@ -1,3 +1,5 @@
+import type { SeriesLength } from '../data/types';
+
 export const SCENE = {
   boot: 'Boot',
   login: 'Login',
@@ -10,6 +12,7 @@ export const SCENE = {
   rivals: 'Rivals',
   leaderboard: 'Leaderboard',
   battle: 'Battle',
+  battleTest: 'BattleTest',
   uiKit: 'UiKit',
   models: 'Models',
   debug: 'Debug',
@@ -33,10 +36,11 @@ export interface CharactersSceneData {
 
 /** «Новый противник»: боец игрока; противник берётся из серии (arenaRun.opp). */
 export interface OpponentSceneData {
-  charUid: string;
-  /** Только если серии нет (запасной путь). */
-  oppSeed?: number;
-  except?: string;
+  charUid?: string;
+  /** Предпросмотр в UI-ките с отдельным локальным состоянием. */
+  previewBack?: typeof SCENE.login | typeof SCENE.menu;
+  previewSeriesLength?: SeriesLength;
+  previewRucksack?: boolean;
 }
 
 /** Бой: боец, противник (по seed) и seed боя. */

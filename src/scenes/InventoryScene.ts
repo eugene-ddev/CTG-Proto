@@ -1,11 +1,11 @@
+import { disassemblyDialog } from '../ui/DisassemblyDialog';
+import { Modal } from '../ui/Modal';
+import { selectTextTab, textControl, textTab } from '../ui/TextControl';
 import Phaser from 'phaser';
-import { isDragRelease } from '../ui/dragGuard';
 import { BaseScene } from './BaseScene';
 import { SCENE, type CharactersSceneData } from './keys';
 import { getBlueprint, getItem } from '../data/catalog';
 import { craftCost, disassemblyRefund, disassemblyRefundOf } from '../core/craft';
-import { Modal } from '../ui/Modal';
-import { SHARDS_PER_CUBE } from '../core/arena';
 import { itemDescription, itemRows } from '../data/labels';
 import { fillItemInfo } from '../ui/itemInfo';
 import { ScrollArea } from '../ui/ScrollArea';
@@ -13,7 +13,7 @@ import type { Item, ItemKind } from '../data/types';
 import { cellInfo, gemInfo, upgradeInfo, type UpgradeTarget } from '../core/upgrade';
 import { openGemPicker } from '../ui/GemPicker';
 import { withUpgrade } from '../ui/upgradeTip';
-import { SHARD_ID, itemCount, type InventoryEntry, type PlayerState } from '../core/state';
+import type { InventoryEntry, PlayerState } from '../core/state';
 import { enableSlotDrag } from '../ui/bagDrag';
 import { itemOf, type SlotRef } from '../core/character';
 import { store } from '../game/store';
@@ -23,6 +23,7 @@ import { Card, dottedLine } from '../ui/Panel';
 import { Pager } from '../ui/Pager';
 import { Slot } from '../ui/Slot';
 import { text } from '../ui/text';
+import { attachTooltip, Tooltip } from '../ui/Tooltip';
 import { COLOR } from '../ui/theme';
 
 type Filter = 'all' | ItemKind;
@@ -38,8 +39,7 @@ const COLS = 9;
 const ROWS = 4;
 const PER_PAGE = COLS * ROWS;
 const SLOT = 72;
-const GAP = 10;
-const PICKED = 0x6b8f3a;
+const ROW_GAP = 10;
 
 /** Чертёж предмета (для разборки). */
 const blueprintOf = (id: string) => {
@@ -68,6 +68,7 @@ export class InventoryScene extends BaseScene {
   private picked = new Set<string>();
   private multiBtn!: Button;
   private grid!: Phaser.GameObjects.Container;
+  private columnStep = 0;
   private tabs = new Map<Filter, Phaser.GameObjects.Text>();
   private pager!: Pager;
   private details!: Card;
@@ -89,23 +90,22 @@ export class InventoryScene extends BaseScene {
     this.bindCubes(list);
     let x = 0;
     for (const [f, label] of FILTERS) {
-      const t = text(this, x, 0, label, { kind: 'display', size: 19, color: COLOR.inkQuiet }).setInteractive({ useHandCursor: true });
-      t.on('pointerup', () => !isDragRelease(this) && this.setFilter(f));
+      const t = textTab(this, x, 0, label, 19, () => this.setFilter(f));
       list.content.add(t);
       this.tabs.set(f, t);
       x += t.width + 44;
     }
-    const gridW = COLS * SLOT + (COLS - 1) * GAP;
-    this.grid = this.add.container((list.innerW - gridW) / 2 + SLOT / 2, 44 + SLOT / 2);
+    this.columnStep = (list.innerW - SLOT) / (COLS - 1);
+    this.grid = this.add.container(SLOT / 2, 44 + SLOT / 2);
     list.content.add(this.grid);
     this.empty = text(this, list.innerW / 2, 200, '', { size: 16, color: COLOR.inkQuiet, align: 'center' }).setOrigin(0.5);
     // свой порядок сбрасывается в «по типу и имени»
-    const sortLink = text(this, list.innerW, 2, 'СОРТИРОВАТЬ', { size: 13, color: COLOR.inkQuiet, letterSpacing: 1 }).setOrigin(1, 0).setInteractive({ useHandCursor: true });
-    sortLink.on('pointerover', () => sortLink.setColor(COLOR.ink)).on('pointerout', () => sortLink.setColor(COLOR.inkQuiet));
-    sortLink.on('pointerup', () => !isDragRelease(this) && store.act('sortInventory'));
+    const sortLink = textControl(this, list.innerW, 2, 'СОРТИРОВАТЬ', {
+      size: 13, color: COLOR.inkQuiet, letterSpacing: 1, hoverColor: COLOR.ink, onClick: () => store.act('sortInventory'),
+    }).setOrigin(1, 0);
     list.content.add(sortLink);
     list.content.add(this.empty);
-    this.pager = new Pager(this, list.innerW / 2, 44 + ROWS * (SLOT + GAP) + 14, (p) => this.setPage(p));
+    this.pager = new Pager(this, list.innerW / 2, list.innerH - 22, (p) => this.setPage(p));
     list.content.add(this.pager);
     // колесо над карточкой предмета — её прокрутка, а не листание сетки
     this.input.on('wheel', (p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => p.x < 905 && this.pager.flip(dy > 0 ? 1 : -1));
@@ -114,25 +114,13 @@ export class InventoryScene extends BaseScene {
     this.detailBody = this.add.container(0, 0);
     this.details.content.add(this.detailBody);
 
-    // осколки — дроп арены; перерабатываются в кубы
-    const shardsText = text(this, 24, list.innerH - 22, '', { size: 14, color: COLOR.ink }).setOrigin(0, 0.5);
-    list.content.add(shardsText);
-    const conv = new Button(this, list.innerW - 95, list.innerH - 22, 'В кубы', { variant: 'beige', width: 190, height: 42, size: 17, onClick: () => store.act('convertShards') });
-    list.content.add(conv);
     // выбор нескольких предметов — разобрать разом
-    this.multiBtn = new Button(this, list.innerW - 95 - 215, list.innerH - 22, 'Выбрать несколько', {
+    this.multiBtn = new Button(this, list.innerW - 110, list.innerH - 22, 'Выбрать несколько', {
       variant: 'beige', width: 220, height: 42, size: 16,
       onClick: () => this.setMulti(!this.multi),
     });
     list.content.add(this.multiBtn);
     this.input.keyboard?.on('keydown-ESC', () => this.multi && !this.children.list.some((c) => c instanceof Modal) && this.setMulti(false));
-    this.watch((st) => {
-      const sh = itemCount(st, SHARD_ID);
-      shardsText.setText(`ОСКОЛКИ · ${sh}   (${SHARDS_PER_CUBE} = 1 куб)`);
-      conv.setEnabled(sh >= SHARDS_PER_CUBE);
-      conv.setCaption(sh >= SHARDS_PER_CUBE ? `В кубы · +${Math.floor(sh / SHARDS_PER_CUBE)}` : 'В кубы');
-    });
-
     this.filter = (this.registry.get(FILTER_KEY) as Filter | undefined) ?? 'all';
     this.watch((s) => this.render(s));
   }
@@ -155,11 +143,12 @@ export class InventoryScene extends BaseScene {
   }
 
   private render(s: PlayerState) {
+    Tooltip.for(this).hide();
     for (const [f, t] of this.tabs) {
       const all = allEntries(s);
       const n = f === 'all' ? all.length : all.filter((e) => getItem(e.itemId).kind === f).length;
       t.setText(`${FILTERS.find(([k]) => k === f)![1]} ${n}`.toUpperCase());
-      t.setColor(f === this.filter ? COLOR.ink : COLOR.inkQuiet).setFontStyle(f === this.filter ? 'bold' : '');
+      selectTextTab(t, f === this.filter);
     }
     // раскладка вкладок после смены текста
     let x = 0;
@@ -181,8 +170,8 @@ export class InventoryScene extends BaseScene {
     const cells: Slot[] = [];
     for (let i = 0; i < PER_PAGE; i++) {
       const e = pageEntries[i];
-      const x = (i % COLS) * (SLOT + GAP);
-      const y = Math.floor(i / COLS) * (SLOT + GAP);
+      const x = Math.round((i % COLS) * this.columnStep);
+      const y = Math.floor(i / COLS) * (SLOT + ROW_GAP);
       if (!e) {
         const empty = new Slot(this, x, y, { size: SLOT }).setAlpha(0.55);
         this.grid.add(empty);
@@ -208,8 +197,7 @@ export class InventoryScene extends BaseScene {
       if (e.where) slot.setAccent(0x6b8f3a);
       if (this.multi) {
         if (this.picked.has(e.uid)) {
-          slot.setAccent(PICKED).setSelected(true);
-          slot.add(text(this, SLOT / 2 - 6, -SLOT / 2 + 4, '✓', { kind: 'mono', size: 16, weight: 700, color: '#3f6a1c' }).setOrigin(1, 0));
+          slot.setPicked(true);
         }
       } else slot.setSelected(e.uid === this.selected);
       this.grid.add(slot);
@@ -232,22 +220,7 @@ export class InventoryScene extends BaseScene {
   }
 
   private confirmDisassembly(uid: string, name: string, refund: number) {
-    const m = new Modal(this, { title: 'Разобрать?', width: 480, height: 260 });
-    const w = m.card.innerW;
-    m.card.content.add(text(this, w / 2, 30, `«${name}» разберётся на кубы.\nВернётся ${refund} куб. — половина стоимости.`, { size: 16, align: 'center' }).setOrigin(0.5, 0));
-    m.card.content.add(new Button(this, w / 2 - 105, 130, 'Отмена', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
-    m.card.content.add(
-      new Button(this, w / 2 + 105, 130, 'Разобрать', {
-        variant: 'danger',
-        width: 190,
-        height: 48,
-        size: 20,
-        onClick: () => {
-          store.act('disassembleItem', uid);
-          m.close();
-        },
-      }),
-    );
+    disassemblyDialog(this, 'Разобрать?', `«${name}» разберётся на кубы.`, refund, () => store.act('disassembleItem', uid));
   }
 
   private select(uid: string) {
@@ -280,19 +253,22 @@ export class InventoryScene extends BaseScene {
     const noBp = picked.filter((e) => !blueprintOf(e.itemId));
     this.detailBody.add(text(this, 0, 0, 'ВЫБРАНО', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     this.detailBody.add(text(this, 0, 18, picked.length ? `${picked.length} предм. · ${pieces} шт.` : 'Ничего', { kind: 'display', size: 22 }));
-    let y = 56;
     const byName = new Map<string, number>();
     for (const e of picked) byName.set(getItem(e.itemId).name, (byName.get(getItem(e.itemId).name) ?? 0) + e.count);
-    const lines = [...byName];
-    for (const [name, n] of lines.slice(0, 12)) {
-      this.detailBody.add(text(this, 0, y, name, { size: 13, wrap: w - 50 }));
-      this.detailBody.add(text(this, w, y, `×${n}`, { kind: 'mono', size: 13 }).setOrigin(1, 0));
-      this.detailBody.add(dottedLine(this, 0, y + 18, w, 0x9a7a58));
-      y += 22;
-    }
-    if (lines.length > 12) this.detailBody.add(text(this, 0, y, `и ещё ${lines.length - 12}…`, { size: 13, color: COLOR.inkQuiet }));
-    if (!picked.length) {
-      this.detailBody.add(text(this, 0, y, 'Клик по предмету — отметить.\nCtrl/Shift+клик — то же из обычного режима.\nСтопки разбираются целиком.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
+    if (picked.length) {
+      const area = new ScrollArea(this, 0, 56, w - 14, h - 208);
+      this.detailBody.add(area);
+      let y = 0;
+      for (const [name, n] of byName) {
+        const label = text(this, 0, 0, name, { size: 13, wrap: area.w - 50 });
+        const count = text(this, area.w, 0, `×${n}`, { kind: 'mono', size: 13 }).setOrigin(1, 0);
+        const lineY = Math.max(18, label.height + 2);
+        area.content.add(this.add.container(0, y, [label, count, dottedLine(this, 0, lineY, area.w, 0x9a7a58)]));
+        y += lineY + 4;
+      }
+      area.layout(y);
+    } else {
+      this.detailBody.add(text(this, 0, 56, 'Клик по предмету — отметить.\nCtrl/Shift+клик — то же из обычного режима.\nСтопки разбираются целиком.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
     }
     const visible = this.visible(s).slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE);
     const allOnPage = visible.length > 0 && visible.every((e) => this.picked.has(e.uid));
@@ -316,23 +292,11 @@ export class InventoryScene extends BaseScene {
   }
 
   private confirmMany(n: number, pieces: number, refund: number) {
-    const m = new Modal(this, { title: 'Разобрать выбранное?', width: 480, height: 260 });
-    const w = m.card.innerW;
-    m.card.content.add(text(this, w / 2, 30, `${n} предм. (${pieces} шт.) разберутся на кубы.
-Вернётся ${refund} куб. — половина стоимости.`, { size: 16, align: 'center' }).setOrigin(0.5, 0));
-    m.card.content.add(new Button(this, w / 2 - 105, 130, 'Отмена', { variant: 'beige', width: 190, height: 48, size: 20, onClick: () => m.close() }));
-    m.card.content.add(
-      new Button(this, w / 2 + 105, 130, 'Разобрать', {
-        variant: 'danger',
-        width: 190, height: 48, size: 20,
-        onClick: () => {
-          const ids = [...this.picked];
-          this.picked.clear();
-          store.act('disassembleMany', ids);
-          m.close();
-        },
-      }),
-    );
+    disassemblyDialog(this, 'Разобрать выбранное?', `${n} предм. (${pieces} шт.) разберутся на кубы.`, refund, () => {
+      const ids = [...this.picked];
+      this.picked.clear();
+      store.act('disassembleMany', ids);
+    });
   }
 
   private renderDetails(s: PlayerState) {
@@ -341,12 +305,12 @@ export class InventoryScene extends BaseScene {
     const w = this.details.innerW;
     const entry = allEntries(s).find((e) => e.uid === this.selected);
     if (!entry) {
-      this.detailBody.add(text(this, w / 2, 160, 'Выбери предмет\nв сетке слева.\n\nПеретащи — поменять местами.', { size: 16, color: COLOR.inkQuiet, align: 'center' }).setOrigin(0.5));
+      this.detailBody.add(text(this, w / 2, 160, 'Выбери предмет\nв сетке слева.\n\nПеретащи — поменять местами.', { size: 16, color: COLOR.inkQuiet, align: 'center', wrap: w }).setOrigin(0.5));
       return;
     }
     const item: Item = itemOf(entry);
-    const up = item.kind === 'weapon' && !entry.where ? upgradeInfo(s, { kind: 'inv', uid: entry.uid }) : null;
-    const cell = up ? cellInfo(s, { kind: 'inv', uid: entry.uid }) : null;
+    const up = (item.kind === 'weapon' || item.kind === 'artifact') && !entry.where ? upgradeInfo(s, { kind: 'inv', uid: entry.uid }) : null;
+    const cell = up && item.kind === 'weapon' ? cellInfo(s, { kind: 'inv', uid: entry.uid }) : null;
     // внизу — кнопки действий, выше — карточка с прокруткой
     // камни — и у надетого оружия, и у лежащего в рюкзаке бойца: там, где оно сейчас
     const where = entry.where;
@@ -356,7 +320,7 @@ export class InventoryScene extends BaseScene {
     const gemsInfo = item.kind === 'weapon' ? gemInfo(s, gemTarget) : null;
     // ячейки камней — прямо в карточке; клик по ячейке открывает выбор камня
     const gems = gemsInfo ? { info: gemsInfo, onCell: (k: number) => void openGemPicker(this, gemTarget, k) } : null;
-    const reserve = entry.where ? 146 : up ? 104 : 80;
+    const reserve = entry.where ? 146 : cell ? 104 : 80;
     const area = new ScrollArea(this, 0, 0, w - 14, this.details.innerH - reserve); // справа — зазор и полоса прокрутки
     this.detailBody.add(area);
     fillItemInfo(this, area, item, { count: entry.count, up, cell, gems });
@@ -381,14 +345,14 @@ export class InventoryScene extends BaseScene {
     }
     const refund = item.blueprintId ? disassemblyRefund(craftCost(getBlueprint(item.blueprintId))) : 0;
     if (up) {
-      // оружие: «Прокачать» и «Разобрать» рядом, цена — на кнопках
       const bw = (w - 10) / 2;
-      this.detailBody.add(
-        new Button(this, bw / 2, h - 26, up.reason === 'max' ? 'Максимум' : `Прокачать · ${up.cost}`, {
-          width: bw, height: 44, size: 16,
-          onClick: () => store.act('upgradeWeapon', { kind: 'inv', uid: entry.uid }),
-        }).setEnabled(up.ok),
-      );
+      const label = up.reason === 'max' ? 'Максимум' : `Прокачать · ${up.cost}${item.kind === 'artifact' ? ' набора' : ''}`;
+      const upgrade = new Button(this, bw / 2, h - 26, label, {
+        width: bw, height: 44, size: 16,
+        onClick: () => store.act(item.kind === 'artifact' ? 'upgradeArtifact' : 'upgradeWeapon', { kind: 'inv', uid: entry.uid }),
+      }).setEnabled(up.ok);
+      if (item.kind === 'artifact' && up.reason !== 'max') attachTooltip(upgrade.hit, () => ({ title: getItem(up.resourceId).name, rows: [['Нужно', String(up.cost)], ['Есть', String(up.have)]] }));
+      this.detailBody.add(upgrade);
       this.detailBody.add(
         new Button(this, w - bw / 2, h - 26, `Разобрать · +${refund}`, {
           variant: 'danger', width: bw, height: 44, size: 16,

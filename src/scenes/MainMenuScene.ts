@@ -1,28 +1,28 @@
 import { BaseScene } from './BaseScene';
 import type { CharacterState } from '../core/state';
-import { SERIES_LENGTH, activeCharacter, fullRegenIn } from '../core/arena';
+import { activeCharacter } from '../core/arena';
 import { itemOf } from '../core/character';
 import { getBlueprint, getItem, hasBlueprint, itemModel } from '../data/catalog';
 import type { CharacterBlueprint } from '../data/types';
 import { store } from '../game/store';
 import { SCENE, type OpponentSceneData } from './keys';
 import { Button } from '../ui/Button';
-import { fighterPlaque } from '../ui/FighterPlaque';
+import { fullscreenButton } from '../ui/IconControls';
+import { arenaSeriesPicker } from '../ui/ArenaSeriesPicker';
+import { fighterName } from '../ui/FighterName';
 import { lobbyMedallions } from '../ui/Medallion';
 import { text } from '../ui/text';
-import { WOOD_COLOR as COLOR, GAME_W, GAME_H, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
+import { WOOD_COLOR as COLOR, GAME_TITLE, GAME_W, GAME_H, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { modelView, PEDESTAL_SPIN_SPEED } from '../ui/modelView';
 import { skinColorOf, skinPatternOf } from '../data/skins';
 import { net } from '../net/client';
 import { Modal } from '../ui/Modal';
+import { pvpEntryDialog } from '../ui/PvpDialogs';
+import { panel } from '../ui/Panel';
+import { uiIcon } from '../ui/UiIcon';
 import { FACE_RIGHT } from '../render/anim';
-
-/** «3:05», «1:02:10». */
-const mmss = (ms: number) => {
-  const t = Math.ceil(ms / 1000);
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = String(t % 60).padStart(2, '0');
-  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
-};
+import type { DebugScene } from './DebugScene';
+import { showFullscreenControl } from '../mobile';
 
 export { activeCharacter } from '../core/arena';
 
@@ -33,9 +33,10 @@ export class MainMenuScene extends BaseScene {
 
   create() {
     this.setupScreen({
-      title: 'Cuber The Game', titleY: 87, back: null,
+      title: GAME_TITLE, lobbyTitle: true, back: null,
       kicker: `Прототип · Версия ${__APP_VERSION__}${net.playerName ? ` · Игрок ${net.playerName}` : ''}`,
     });
+    if (showFullscreenControl()) fullscreenButton(this, GAME_W - 35, 46);
 
     lobbyMedallions(this, {
       character: () => this.openTab('characters'),
@@ -48,62 +49,59 @@ export class MainMenuScene extends BaseScene {
     if (c && hasBlueprint(c.blueprintId)) this.activeFighter(c);
     else this.noFighter();
 
-    this.devLink(24, 'UI-КИТ →', () => this.go(SCENE.uiKit));
-    this.devLink(130, 'МОДЕЛИ →', () => this.go(SCENE.models));
+    this.addDevPanel();
   }
 
-  /** Активный боец: модель со снаряжением, имя, кубы; стрелки — сменить (вне серии); «Персонаж» и «Арена». */
+  /** Модель со снаряжением, имя, смена бойца вне серии и кнопки арены. */
   private activeFighter(c: CharacterState) {
     const s = store.state;
     const cx = GAME_W / 2;
     const bp = getBlueprint(c.blueprintId) as CharacterBlueprint;
     const run = s.arenaRun;
-    const broken = new Set(c.brokenBlocks);
-    const view = modelView(this, cx, 346, {
-      blocks: bp.blocks,
-      width: 495,
-      height: 218,
-      maxBlockPx: 46,
-      interactive: true,
-      yaw: FACE_RIGHT,
-      pedestal: true,
-      spinSpeed: PEDESTAL_SPIN_SPEED,
-      colorOf: (i) => skinColorOf(c.blueprintId, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]],
-      pattern: skinPatternOf(c.blueprintId, c.skinId),
-      lookOf: (i) => (broken.has(i) ? 'broken' : 'solid'),
-      slots: bp.slots,
-      slotMarkers: false,
-      equipped: bp.slots.map((_, i) => {
-        const e = c.equipment[i];
-        const it = e ? itemOf(e) : null;
-        return it ? itemModel(it.id, 'itemLevel' in it ? it.itemLevel : 1) : null;
-      }),
-    });
-    text(this, cx, 195, run ? 'В СЕРИИ АРЕНЫ' : 'АКТИВНЫЙ БОЕЦ', { size: 14, color: COLOR.lightQuiet, letterSpacing: 2 }).setOrigin(0.5, 0);
-    const plaque = fighterPlaque(this, cx, 488, 548, c.name);
-    // кубы чинятся со временем — модель и подпись обновляются сами
+    const createView = (character: CharacterState, yaw: number) => {
+      const broken = new Set(character.brokenBlocks);
+      const items = bp.slots.map((_, i) => character.equipment[i] ? itemOf(character.equipment[i]) : null);
+      return modelView(this, cx, 370, {
+        blocks: bp.blocks,
+        width: 574,
+        height: 324,
+        maxBlockPx: 80,
+        interactive: true,
+        yaw,
+        pedestal: 'fit',
+        spinSpeed: PEDESTAL_SPIN_SPEED / 4,
+        colorOf: (i) => skinColorOf(character.blueprintId, character.skinId, i) ?? STAT_COLOR[character.blockStats[i]],
+        pattern: skinPatternOf(character.blueprintId, character.skinId),
+        lookOf: (i) => (broken.has(i) ? 'broken' : 'solid'),
+        slots: bp.slots,
+        slotMarkers: false,
+        idle: true,
+        equipped: items.map((it) => it ? itemModel(it.id, 'itemLevel' in it ? it.itemLevel : 1) : null),
+        slotEffects: items.map((it) => it?.kind === 'weapon' ? it.ability.effects : undefined),
+      }).setDepth(-1);
+    };
+    let view = createView(c, FACE_RIGHT);
+    if (run) text(this, cx, 157, 'В СЕРИИ АРЕНЫ', { size: 14, color: COLOR.lightQuiet, letterSpacing: 2 }).setOrigin(0.5, 0);
+    else arenaSeriesPicker(this, cx, 119, this.selectedSeriesLength, (length) => { this.selectedSeriesLength = length; });
+    fighterName(this, cx, 555, 476, c.name);
+    // Модель обновляется при смене снаряжения и восстановлении кубов.
     let shownBroken = c.brokenBlocks.join(',');
-    const refresh = () => {
-      const st = store.state;
+    let shownEquipment = c.equipment;
+    this.watch((st) => {
       const cur = st.characters.find((x) => x.uid === c.uid);
       if (!cur) return;
       const key = cur.brokenBlocks.join(',');
-      if (key !== shownBroken) {
-        shownBroken = key;
+      if (cur.equipment !== shownEquipment) {
+        shownEquipment = cur.equipment;
+        const yaw = view.currentYaw;
+        view.destroy();
+        view = createView(cur, yaw);
+      } else if (key !== shownBroken) {
         const br = new Set(cur.brokenBlocks);
         view.setLookOf((i) => (br.has(i) ? 'broken' : 'solid'));
       }
-      const r = st.arenaRun?.charUid === cur.uid ? st.arenaRun : null;
-      const alive = cur.blockStats.length - cur.brokenBlocks.length;
-      const all = fullRegenIn(st, cur, store.now());
-      const regen = cur.brokenBlocks.length && !r && all !== null ? ` · все через ${mmss(all)}` : '';
-      plaque.setDetails(
-        `${bp.name} · кубы ${alive}/${cur.blockStats.length}${regen}${r ? ` · бой ${r.fight}/${SERIES_LENGTH}` : ''}`,
-        cur.brokenBlocks.length && r ? ' · не чинятся, пока на арене' : '',
-      );
-    };
-    this.watch(refresh);
-    this.time.addEvent({ delay: 1000, loop: true, callback: refresh });
+      shownBroken = key;
+    });
 
     // сменить активного — только вне серии и если бойцов несколько
     const chars = s.characters.filter((x) => hasBlueprint(x.blueprintId));
@@ -115,14 +113,14 @@ export class MainMenuScene extends BaseScene {
         this.scene.restart();
       };
       for (const d of [-1, 1]) {
-        new Button(this, cx + d * 275, 381, d < 0 ? '‹' : '›', {
-          variant: 'beige', width: 60, height: 52, size: 32, onClick: () => pick(d),
+        new Button(this, cx + d * 325, 381, '', {
+          variant: 'beige', width: 60, height: 52, icon: uiIcon(this, d < 0 ? 'left' : 'right', 'dark', 26), onClick: () => pick(d),
         });
       }
       text(this, cx, 586, `${k + 1} / ${chars.length}`, { size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
     }
 
-    // два вида серий: с ботами (при поражении всё остаётся) и с игроками (рейтинг; при поражении оружие и содержимое рюкзака пропадают).
+    // В сериях с игроками боец и его снаряжение под риском, в сериях с ботами всё сохраняется.
     // Идёт серия — одна кнопка «Продолжить».
     if (run) {
       new Button(this, cx, 636, run.mode === 'players' ? 'Продолжить · игроки' : 'Продолжить серию', {
@@ -136,7 +134,7 @@ export class MainMenuScene extends BaseScene {
       });
       new Button(this, cx + 170, 636, 'С игроками', {
         variant: 'brown', width: 320, height: 72, size: 26,
-        onClick: () => this.go(SCENE.rivals),
+        onClick: () => pvpEntryDialog(this, () => this.go(SCENE.rivals)),
       });
     }
     const a = store.arena;
@@ -183,11 +181,31 @@ export class MainMenuScene extends BaseScene {
     });
   }
 
-  /** Служебная ссылка внизу меню. */
-  private devLink(x: number, label: string, onClick: () => void) {
-    const t = text(this, x, GAME_H - 34, label, { size: 15, color: COLOR.lightQuiet, letterSpacing: 1 })
-      .setInteractive({ useHandCursor: true })
-      .on('pointerup', onClick);
-    t.on('pointerover', () => t.setColor(COLOR.title)).on('pointerout', () => t.setColor(COLOR.lightQuiet));
+  private addDevPanel() {
+    const buttons = [
+      ['uiKit', 'UI-кит', () => this.go(SCENE.uiKit)],
+      ['models', 'Модели', () => this.go(SCENE.models)],
+      ['battleTest', 'Тест боя', () => this.go(SCENE.battleTest)],
+      ['debug', 'DEBUG', () => this.scene.get<DebugScene>(SCENE.debug).toggle()],
+    ] as const;
+    const enabled = buttons.filter(([flag]) => net.devTools[flag] === true);
+    if (!enabled.length) return;
+
+    const buttonWidth = 108;
+    const buttonHeight = 38;
+    const padding = 6;
+    const gap = 4;
+    const columns = Math.min(2, enabled.length);
+    const rows = Math.ceil(enabled.length / columns);
+    const width = columns * buttonWidth + (columns - 1) * gap + padding * 2;
+    const height = rows * buttonHeight + (rows - 1) * gap + padding * 2;
+    const x = GAME_W - width - 16;
+    const y = GAME_H - height - 28;
+    panel(this, x, y, width, height, 'brown');
+    enabled.forEach(([, label, onClick], index) => {
+      const bx = x + padding + buttonWidth / 2 + (index % columns) * (buttonWidth + gap);
+      const by = y + padding + buttonHeight / 2 + Math.floor(index / columns) * (buttonHeight + gap);
+      new Button(this, bx, by, label, { variant: 'beige', width: buttonWidth, height: buttonHeight, onClick });
+    });
   }
 }

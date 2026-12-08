@@ -13,6 +13,7 @@ const BG = 0x19120e;
 /** Расстояние между передними гранями бойцов, в кубах. */
 const GAP = 6.5;
 const FOV = 26;
+export const DEFAULT_ARENA_PITCH = 30;
 /** Сила отражений окружения на блоках. */
 const ENV_INTENSITY = 0.35;
 
@@ -38,6 +39,7 @@ export class Arena3D {
   private readonly fighters: Fighter3D[] = [];
   private readonly camHome = new Vector3();
   private readonly camLook = new Vector3(0, 1.2, 0);
+  private cameraDistance = 30;
   private readonly kick = new Vector3();
   private readonly kickVel = new Vector3();
   private trauma = 0;
@@ -88,9 +90,10 @@ export class Arena3D {
     const surface = woodSurfaceTexture(wood);
     const floor = new Mesh(new PlaneGeometry(92, 52), new MeshBasicMaterial({ color: 0xa89b90, map: surface }));
     floor.rotation.x = -Math.PI / 2;
-    floor.position.set(0, -0.02, -4);
+    floor.position.set(0, 0, -4);
     const shadow = new Mesh(floor.geometry, new ShadowMaterial({ opacity: 0.42, depthWrite: false }));
-    shadow.position.set(0, 0.001, 0);
+    shadow.position.copy(floor.position);
+    shadow.position.y = 0.002;
     shadow.rotation.x = -Math.PI / 2;
     shadow.receiveShadow = true;
     this.scene.add(floor, shadow);
@@ -120,9 +123,20 @@ export class Arena3D {
       extent = Math.max(extent, GAP / 2 + f.halfLength * 2);
     }
     const halfTan = Math.tan((FOV * Math.PI) / 360) * (this.width / this.height);
-    const dist = Math.max(30, (extent + 2.5) / halfTan);
-    const pitch = (30 * Math.PI) / 180;
-    this.camHome.set(0, this.camLook.y + Math.sin(pitch) * dist, Math.cos(pitch) * dist);
+    this.cameraDistance = Math.max(30, (extent + 2.5) / halfTan);
+    this.setCameraView(0, 0, 1);
+  }
+
+  /** Поворот и наклон вокруг центра арены, угол в градусах. */
+  setCameraView(yaw: number, tilt: number, zoom: number) {
+    const pitch = (DEFAULT_ARENA_PITCH + tilt) * Math.PI / 180;
+    const azimuth = yaw * Math.PI / 180;
+    const horizontal = Math.cos(pitch) * this.cameraDistance;
+    this.camHome.set(Math.sin(azimuth) * horizontal, this.camLook.y + Math.sin(pitch) * this.cameraDistance, Math.cos(azimuth) * horizontal);
+    if (this.camera.zoom !== zoom) {
+      this.camera.zoom = zoom;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.copy(this.camHome);
     this.camera.lookAt(this.camLook);
     this.camera.updateMatrixWorld(true);
@@ -169,7 +183,7 @@ export class Arena3D {
     for (const f of this.fighters) f.update(dt);
     this.fx.update(this.freeze > 0 ? (real / 1000) * 0.12 : dt);
 
-    // камера: толчок-пружина + дрожь + лёгкое дыхание
+    // Камера покоится между ударами.
     const rdt = real / 1000;
     this.kickVel.addScaledVector(this.kick, -120 * rdt).multiplyScalar(Math.max(0, 1 - 12 * rdt));
     this.kick.addScaledVector(this.kickVel, rdt);
@@ -179,9 +193,8 @@ export class Arena3D {
     const power = this.trauma * this.trauma;
     const sx = (Math.sin(t * 91.7) + Math.sin(t * 57.3 + 1.3)) * 0.5 * power * 0.85;
     const sy = (Math.sin(t * 83.1 + 2.1) + Math.sin(t * 49.9 + 0.4)) * 0.5 * power * 0.7;
-    const drift = Math.sin(t * 0.35) * 0.5;
     this.camera.position.copy(this.camHome).add(this.kick);
-    this.camera.position.x += sx + drift;
+    this.camera.position.x += sx;
     this.camera.position.y += sy;
     this.camera.position.addScaledVector(this.camHome, -0.045 * this.zoom);
     this.camera.lookAt(this.camLook.x + this.kick.x * 0.5 + sx * 0.4, this.camLook.y + sy * 0.4, this.camLook.z);

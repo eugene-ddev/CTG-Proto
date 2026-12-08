@@ -15,7 +15,7 @@ function setup(): { s: PlayerState; cu: string } {
   let s = createInitialState({ ...START, unlockAllBlueprints: true }, BLUEPRINTS.map((b) => b.id), maxStackOf);
   s = addItem(s, 'cube', 500, 100);
   s = completeCraft(s, lobster, { manual: true, maxStack: maxStackOf, blockStats: stats })!.state;
-  for (const id of ['rustySword', 'rustyAxe', 'magicShieldArtifact']) s = addItem(s, id, 1, 1);
+  for (const id of ['rustySword', 'rustyAxe', 'reflectionArtifact']) s = addItem(s, id, 1, 1);
   const cu = s.characters[0].uid;
   s = equip(s, cu, 0, inv(s, 'rustySword'))!;
   s = putInBag(s, cu, 0, inv(s, 'rustyAxe'))!;

@@ -10,20 +10,21 @@ export const SPREAD_HIT = 0xf2b312;
 export const SPREAD_PART = 0xe07a2a;
 
 /**
- * Схема удара на кубах: куб 3 × 3 × 3 (вглубь длиннее, если схема достаёт дальше), удар — в центральный куб передней грани;
+ * Схема удара на кубах. Размер сетки подстраивается под размах схемы.
  * перёд — +Z, без стрелки (решение Евгения).
  * Красный — цель, жёлтые — остаток целиком, оранжевые — его доля (делится поровну), остальные — контуром. Центр в (x, y); w × h — рамка.
  * Обёрнута в контейнер с прозрачным прямоугольником — чтобы у неё были честные границы (прокрутка, подсказки).
  */
 export function createSpreadView(scene: Phaser.Scene, x: number, y: number, w: number, h: number, pattern: WeaponPattern, perk: WeaponPerk = {}) {
   const cells = spreadCells(pattern, perk);
-  // куб 3 × 3 × 3, цель — центральный куб передней грани; вглубь — дальше, только если схема достаёт глубже (копьё)
   const depth = Math.max(2, ...cells.map((c) => -c.d[2]));
+  const halfWidth = Math.max(1, ...cells.map((c) => Math.abs(c.d[0])));
+  const halfHeight = Math.max(1, ...cells.map((c) => Math.abs(c.d[1])));
   const blocks: BlockGeometry[] = [];
   const index = new Map<string, number>();
   for (let z = 0; z >= -depth; z--)
-    for (let yy = -1; yy <= 1; yy++)
-      for (let xx = -1; xx <= 1; xx++) {
+    for (let yy = -halfHeight; yy <= halfHeight; yy++)
+      for (let xx = -halfWidth; xx <= halfWidth; xx++) {
         index.set(`${xx},${yy},${z}`, blocks.length);
         blocks.push({ shape: 'cube', pos: [xx, yy, z], rot: [0, 0, 0] });
       }

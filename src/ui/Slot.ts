@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
 import { panel } from './Panel';
+import { rectangularGlowTexture, rectangularSelectionGlow } from './SelectionGlow';
 import { text } from './text';
 import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
 import { WOOD_TEX } from './woodTextures';
@@ -9,6 +10,7 @@ import { getItem, hasItem } from '../data/catalog';
 import type { Item, Stat } from '../data/types';
 import { STAT_SHORT } from '../data/labels';
 import { statCube } from './StatCube';
+import { uiIcon } from './UiIcon';
 
 export interface SlotOpts {
   size?: number;
@@ -17,6 +19,7 @@ export interface SlotOpts {
   /** Подпись под иконкой: «РЖАВЫЙ МОЛОТ». */
   caption?: string;
   alternate?: boolean;
+  tint?: number;
   tooltip?: () => TooltipContent | null;
   onClick?: () => void;
 }
@@ -25,19 +28,23 @@ export interface SlotOpts {
 export class Slot extends Phaser.GameObjects.Container {
   readonly size: number;
   private readonly frame: Phaser.GameObjects.Graphics;
-  private readonly plus: Phaser.GameObjects.Text;
+  private readonly glow: Phaser.GameObjects.NineSlice;
+  private readonly lastBackground: Phaser.GameObjects.GameObject;
+  private readonly plus: Phaser.GameObjects.Image;
   /** Зона нажатия — для перетаскивания и проверки «под курсором». */
   readonly hit: Phaser.GameObjects.Zone;
   private readonly captionText?: Phaser.GameObjects.Text;
-  private readonly itemWell?: Phaser.GameObjects.NineSlice;
+  private readonly itemWell?: Phaser.GameObjects.TileSprite;
   private icon?: Phaser.GameObjects.GameObject;
   private countText?: Phaser.GameObjects.Text;
   private gemPips?: Phaser.GameObjects.Container;
   private hovered = false;
   private selected = false;
+  private dropTarget = false;
   /** Отпускание после перетаскивания — не клик. */
   suppressClick = false;
   private accent?: number;
+  private check?: Phaser.GameObjects.Image;
 
   constructor(scene: Phaser.Scene, x: number, y: number, opts: SlotOpts = {}) {
     super(scene, x, y);
@@ -45,25 +52,27 @@ export class Slot extends Phaser.GameObjects.Container {
     const half = s / 2;
     const wood = usesWoodTheme(scene);
     const palette = wood ? WOOD_COLOR : COLOR;
+    this.glow = rectangularSelectionGlow(scene, 0, 0, s, s);
+    this.add(this.glow);
     if (wood) {
-      this.add(scene.add.image(0, 0, opts.alternate ? WOOD_TEX.sideSlot : WOOD_TEX.slot).setDisplaySize(s, s));
+      const base = scene.add.image(0, 0, opts.alternate ? WOOD_TEX.sideSlot : WOOD_TEX.slot).setDisplaySize(s, s);
+      if (opts.tint !== undefined) base.setTint(opts.tint);
+      this.add(base);
       const inset = s * 0.135;
-      this.itemWell = panel(scene, -half + inset, -half + inset, s - 2 * inset, s - 2 * inset, 'insetLight').setVisible(false);
-      this.add(this.itemWell);
+      this.itemWell = scene.add.tileSprite(-half + inset, -half + inset, s - 2 * inset, s - 2 * inset, WOOD_TEX.slotPaper)
+        .setOrigin(0, 0).setVisible(false);
+      if (opts.tint !== undefined) this.itemWell.setTint(opts.tint);
+      this.lastBackground = this.itemWell;
     } else {
-      this.add(panel(scene, -half, -half, s, s, 'beige'));
+      this.lastBackground = panel(scene, -half, -half, s, s, 'beige');
     }
+    this.add(this.lastBackground);
     if (opts.label) {
       const label = text(scene, 0, -half + 6, opts.label.toUpperCase(), { size: 10, color: wood ? palette.light : palette.inkQuiet, letterSpacing: 1 }).setOrigin(0.5, 0);
       if (wood) label.setStroke('#271509', 2);
       this.add(label);
     }
-    this.plus = text(scene, 0, opts.label ? 4 : 0, '+', {
-      kind: wood ? 'body' : 'display',
-      size: Math.round(s * (wood ? 0.37 : 0.55)),
-      weight: wood ? 700 : undefined,
-      color: wood ? palette.lightQuiet : COLOR.ink,
-    }).setOrigin(0.5);
+    this.plus = uiIcon(scene, 'plus', wood ? 'light' : 'dark', Math.round(s * 0.28)).setY(opts.label ? 4 : 0);
     this.add(this.plus);
     if (opts.caption) {
       this.captionText = text(scene, 0, half - 6, opts.caption.toUpperCase(), { size: 9, color: wood ? palette.light : COLOR.inkQuiet }).setOrigin(0.5, 1);
@@ -98,7 +107,7 @@ export class Slot extends Phaser.GameObjects.Container {
     this.plus.setVisible(!icon);
     this.itemWell?.setVisible(!!icon);
     if (icon) {
-      this.addAt(icon, this.itemWell ? 2 : 1);
+      this.addAt(icon, this.getIndex(this.lastBackground) + 1);
       this.icon = icon;
       if (count && count > 1) {
         const h = this.size / 2;
@@ -108,6 +117,16 @@ export class Slot extends Phaser.GameObjects.Container {
       }
     }
     return this;
+  }
+
+  /** Отметка при массовом выборе предметов в инвентаре. */
+  setPicked(on: boolean) {
+    if (on && !this.check) {
+      this.check = uiIcon(this.scene, 'check', 'dark', 13).setPosition(this.size / 2 - 5, -this.size / 2 + 5).setOrigin(1, 0);
+      this.add(this.check);
+    }
+    this.check?.setVisible(on);
+    return this.setSelected(on);
   }
 
   /**
@@ -140,16 +159,23 @@ export class Slot extends Phaser.GameObjects.Container {
     return this;
   }
 
-  /** Постоянная рамка выбранного слота (наведение рисуется поверх жёлтым). */
+  /** Выбранный слот сохраняет такое же свечение, как при наведении. */
   setSelected(on: boolean) {
     this.selected = on;
     this.drawFrame();
     return this;
   }
 
-  /** Подсветка цели при перетаскивании: зелёная — можно положить. null — убрать. */
+  /** Цветовой акцент состояния слота. */
   setAccent(color: number | null) {
     this.accent = color ?? undefined;
+    this.drawFrame();
+    return this;
+  }
+
+  /** Зелёное свечение показывает, что сюда можно положить предмет. */
+  setDropTarget(on: boolean) {
+    this.dropTarget = on;
     this.drawFrame();
     return this;
   }
@@ -162,43 +188,42 @@ export class Slot extends Phaser.GameObjects.Container {
   private drawFrame() {
     const h = this.size / 2;
     this.frame.clear();
-    if (this.accent !== undefined) this.frame.lineStyle(3, this.accent, 1).strokeRoundedRect(-h + 1, -h + 1, this.size - 2, this.size - 2, 6);
-    if (this.selected) this.frame.lineStyle(3, this.itemWell ? WOOD_COLOR.highlight : 0x4a2a12, 1).strokeRoundedRect(-h + 1, -h + 1, this.size - 2, this.size - 2, 6);
-    if (this.hovered) this.frame.lineStyle(2, COLOR.highlight, 1).strokeRoundedRect(-h + 1, -h + 1, this.size - 2, this.size - 2, 6);
+    const gold = this.accent === COLOR.highlight || this.accent === WOOD_COLOR.highlight;
+    const visible = this.dropTarget || this.selected || this.hovered || gold;
+    if (visible) {
+      const key = rectangularGlowTexture(this.scene, this.dropTarget ? 'green' : 'gold');
+      if (this.glow.texture.key !== key) this.glow.setTexture(key);
+    }
+    this.glow.setVisible(visible);
+    if (this.accent !== undefined && !gold && !this.dropTarget) {
+      this.frame.lineStyle(3, this.accent, 1).strokeRoundedRect(-h + 1, -h + 1, this.size - 2, this.size - 2, 6);
+    }
   }
 }
 
-/**
- * Тёмная плашка приоритета атаки блоков («БРН» с номером в углу).
- * Центр в (x, y).
- */
+export const BLOCK_CHIP_PADDING = 17;
+
+/** Тёмная плашка приоритета атаки блоков. Центр в (x, y). */
 export class BlockChip extends Phaser.GameObjects.Container {
-  private readonly rank: Phaser.GameObjects.Text;
   private readonly grip: Phaser.GameObjects.Graphics;
 
-  constructor(scene: Phaser.Scene, x: number, y: number, stat: Stat, index: number, w = 116, h = 52, count?: number) {
+  constructor(scene: Phaser.Scene, x: number, y: number, stat: Stat, w: number, h: number, count: number) {
     super(scene, x, y);
     const left = -w / 2;
-    const detailed = count !== undefined;
-    const rankX = left + (detailed ? 20 : 16);
-    const nameX = left + (detailed ? 65 : 49);
-    const badge = scene.add.circle(rankX, 0, 9, 0x8b633d).setStrokeStyle(1, 0xc99c5c, 0.9);
-    this.rank = text(scene, rankX, 0, String(index), { size: 10, weight: 700, color: WOOD_COLOR.light }).setOrigin(0.5);
+    const cubeSize = 21;
+    const cubeX = left + BLOCK_CHIP_PADDING + cubeSize / 2;
+    const nameX = cubeX + cubeSize / 2 + 9;
     this.grip = scene.add.graphics();
     this.add([
       panel(scene, left, -h / 2, w, h, 'insetBrown'),
-      badge, this.rank, statCube(scene, left + (detailed ? 44 : 35), 0, detailed ? 21 : 16, stat),
-      text(scene, nameX, detailed ? -7 : 0, STAT_SHORT[stat], { size: detailed ? 15 : 13, weight: 700, color: WOOD_COLOR.light }).setOrigin(0, 0.5),
+      statCube(scene, cubeX, 0, cubeSize, stat),
+      text(scene, nameX, -7, STAT_SHORT[stat], { size: 15, weight: 700, color: WOOD_COLOR.light }).setOrigin(0, 0.5),
+      text(scene, nameX, 11, count ? `${count} куб.` : 'нет кубов', { size: 11, color: WOOD_COLOR.lightQuiet }).setOrigin(0, 0.5),
       this.grip,
     ]);
-    if (detailed) this.add(text(scene, nameX, 11, count ? `${count} куб.` : 'нет кубов', { size: 11, color: WOOD_COLOR.lightQuiet }).setOrigin(0, 0.5));
     if (count === 0) this.setAlpha(0.62);
     this.setSize(w, h);
     scene.add.existing(this);
-  }
-
-  setRank(rank: number) {
-    this.rank.setText(String(rank));
   }
 
   setGrabbed(on: boolean) {

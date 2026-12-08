@@ -19,10 +19,6 @@ export const TEX = {
   btnBeigePressed: 'buttonLong_beige_pressed',
   btnSquare: 'buttonSquare_beige',
   btnSquarePressed: 'buttonSquare_beige_pressed',
-  arrowLeft: 'arrowBeige_left',
-  arrowBackBrown: 'arrowBrown_left',
-  arrowRight: 'arrowBeige_right',
-  cross: 'iconCross_brown',
 } as const;
 
 export function preloadUiTextures(scene: Phaser.Scene): void {

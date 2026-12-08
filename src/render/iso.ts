@@ -103,8 +103,10 @@ const WEDGE: Shape = {
 
 export interface Face {
   block: number;
+  faceIndex: number;
   /** Экранные точки относительно центра модели, в единицах блока (умножить на размер в px). */
   points: number[];
+  normal: [number, number];
   depth: number;
   /** Освещённость грани 0..1. */
   light: number;
@@ -246,7 +248,7 @@ export function projectModel(prepared: PreparedBlock[], opts: ProjectOpts = {}):
         points.push(dot(world[i], RIGHT), -dot(world[i], UP));
         depth += dot(world[i], FORWARD);
       }
-      faces.push({ block, points, depth: depth / f.length, light: 0.55 + 0.45 * Math.max(0, dot(n, LIGHT)), opacity: p.opacity });
+      faces.push({ block, faceIndex: fi, points, normal: [dot(n, RIGHT), -dot(n, UP)], depth: depth / f.length, light: 0.55 + 0.45 * Math.max(0, dot(n, LIGHT)), opacity: p.opacity });
     });
   });
   return faces.sort((a, b) => b.depth - a.depth);

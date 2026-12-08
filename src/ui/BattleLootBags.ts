@@ -33,11 +33,13 @@ export function battleLootBags(
   counts: { loot: number; capacity: number; used: number }, pickupHint: string,
 ) {
   const columnW = (w - COLUMN_GAP) / 2;
+  const gridW = columnW - PADDING * 2;
   const right = columnW + COLUMN_GAP;
-  const { cell, columns } = fitGrid(columnW - PADDING * 2, h - GRID_TOP - PADDING, Math.max(counts.loot, counts.capacity));
-  const stride = cell + CELL_GAP;
+  const { cell, columns } = fitGrid(gridW, h - GRID_TOP - PADDING, Math.max(counts.loot, counts.capacity));
+  const columnStep = (gridW - cell) / Math.max(1, columns - 1);
+  const rowStep = cell + CELL_GAP;
   const opponentHint = text(scene, PADDING, top + 35, counts.loot ? pickupHint : 'Всё забрано.', {
-    size: 12, color: WOOD_COLOR.lightQuiet, wrap: columnW - PADDING * 2,
+    size: 12, color: WOOD_COLOR.lightQuiet, wrap: gridW,
   });
   const playerTitle = text(scene, right + PADDING, top + 13, counts.capacity ? `РЮКЗАК БОЙЦА · ${counts.used}/${counts.capacity}` : 'РЮКЗАКА НЕТ', {
     size: 14, weight: 700, color: WOOD_COLOR.light,
@@ -53,8 +55,8 @@ export function battleLootBags(
     cell, opponentHint, playerTitle,
     position(side: 'opponent' | 'player', i: number) {
       return {
-        x: (side === 'opponent' ? 0 : right) + PADDING + cell / 2 + (i % columns) * stride,
-        y: top + GRID_TOP + cell / 2 + Math.floor(i / columns) * stride,
+        x: (side === 'opponent' ? 0 : right) + PADDING + cell / 2 + (i % columns) * columnStep,
+        y: top + GRID_TOP + cell / 2 + Math.floor(i / columns) * rowStep,
       };
     },
   };

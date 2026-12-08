@@ -5,6 +5,9 @@ import {
   Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, PointLight, Quaternion, RingGeometry, Scene, Sprite, SpriteMaterial, Vector3,
 } from 'three';
 import { BLOCK_GEO, chunkBlockMaterial } from './blocks';
+import { ElementalFx } from './ElementalFx';
+import { EFFECT_TINT } from '../render/anim';
+import { FIRE_SMOKE_COLOR } from '../render/weaponElements';
 
 const GRAVITY = -34;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -15,7 +18,7 @@ interface Chunk {
   /** Целый куб — рисуется мешем куба из клиента; иначе осколок-коробка. */
   block?: boolean;
 }
-interface Spark { pos: Vector3; vel: Vector3; life: number; max: number; color: Color; len: number; drag: number; grav: number }
+interface Spark { pos: Vector3; vel: Vector3; life: number; max: number; color: Color; len: number; width: number; drag: number; grav: number; bounce: number }
 interface Ring { mesh: Mesh; life: number; max: number; from: number; to: number; alpha: number }
 interface Flash { sprite: Sprite; life: number; max: number; size: number }
 interface Puff { sprite: Sprite; vel: Vector3; life: number; max: number; from: number; to: number; alpha: number }
@@ -32,7 +35,7 @@ const s = new Vector3();
 const UP = new Vector3(0, 1, 0);
 const hidden = new Matrix4().makeScale(0, 0, 0);
 
-function glowTexture(): CanvasTexture {
+function softMaskTexture(): CanvasTexture {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d')!;
@@ -129,12 +132,13 @@ export class Fx {
   private readonly chunkMesh: InstancedMesh;
   private readonly blockMesh: InstancedMesh;
   private readonly sparkMesh: InstancedMesh;
-  private readonly glow = glowTexture();
+  readonly softMask = softMaskTexture();
   private readonly light: PointLight;
   private lightLife = 0;
   private readonly tmpColor = new Color();
+  private elements?: ElementalFx;
 
-  constructor(private readonly scene: Scene) {
+  constructor(private readonly scene: Scene, private readonly floorY = 0, private readonly floorRadius = Infinity) {
     this.chunkMesh = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshLambertMaterial(), MAX_CHUNKS);
     this.chunkMesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.chunkMesh.castShadow = true;
@@ -154,6 +158,10 @@ export class Fx {
     this.sparkMesh.setColorAt(0, new Color(0xffffff));
     this.light = new PointLight(0xffe2b0, 0, 26, 1.6);
     scene.add(this.chunkMesh, this.blockMesh, this.sparkMesh, this.light);
+  }
+
+  get elemental() {
+    return this.elements ??= new ElementalFx(this.scene, this.floorY, this.floorRadius);
   }
 
   /** Осколки куба: разлетаются, падают, отскакивают от пола и тают. */
@@ -184,7 +192,7 @@ export class Fx {
   }
 
   /** Искры: яркие вытянутые чёрточки вдоль скорости. */
-  sparksAt(at: Vector3, color: number, count: number, opts: { dir?: Vector3; speed?: number; cone?: number; life?: [number, number]; grav?: number; len?: number } = {}) {
+  sparksAt(at: Vector3, color: number, count: number, opts: { dir?: Vector3; speed?: number; cone?: number; life?: [number, number]; grav?: number; len?: number; width?: number; bounce?: number } = {}) {
     const [l0, l1] = opts.life ?? [0.18, 0.42];
     const speed = opts.speed ?? 16;
     for (let i = 0; i < count && this.sparks.length < MAX_SPARKS; i++) {
@@ -192,7 +200,22 @@ export class Fx {
       if (opts.dir) vel.add(opts.dir);
       vel.normalize().multiplyScalar(speed * rand(0.35, 1));
       const max = rand(l0, l1);
-      this.sparks.push({ pos: at.clone(), vel, life: max, max, color: new Color(color), len: (opts.len ?? 1) * rand(0.6, 1.4), drag: rand(2.5, 5), grav: opts.grav ?? 0.5 });
+      this.sparks.push({
+        pos: at.clone(), vel, life: max, max, color: new Color(color), len: (opts.len ?? 1) * rand(0.6, 1.4),
+        width: opts.width ?? 1, drag: rand(2.5, 5), grav: opts.grav ?? 0.5, bounce: opts.bounce ?? 0.4,
+      });
+    }
+  }
+
+  /** Частицы яда расходятся от поверхности и оседают. */
+  poisonMotes(at: Vector3, count = 1, scale = 1) {
+    for (let i = 0; i < count; i++) {
+      const angle = rand(0, Math.PI * 2);
+      const direction = v.set(Math.cos(angle), 0, Math.sin(angle));
+      const origin = at.clone().addScaledVector(direction, 0.57 * scale);
+      origin.y += rand(-0.12, 0.32) * scale;
+      direction.y = rand(-0.55, -0.26);
+      this.sparksAt(origin, EFFECT_TINT.poison, 1, { dir: direction, cone: 0, speed: 1.9, life: [0.62, 1.08], grav: 0.035, len: 0.95, bounce: 0 });
     }
   }
 
@@ -206,46 +229,42 @@ export class Fx {
   }
 
   /** Пыль у земли: мягкие клубы расходятся от точки (dir — куда сносит), растут и тают. */
-  dust(at: Vector3, count: number, opts: { dir?: Vector3; speed?: number; size?: number; spread?: number; color?: number } = {}) {
+  dust(at: Vector3, count: number, opts: { dir?: Vector3; speed?: number; size?: number; spread?: number; color?: number; rise?: number; opacity?: number } = {}) {
     const speed = opts.speed ?? 3;
     const size = opts.size ?? 1;
     for (let i = 0; i < Math.round(count * DUST_DENSITY); i++) {
-      if (this.puffs.length >= MAX_PUFFS) {
-        const old = this.puffs.shift()!;
-        this.scene.remove(old.sprite);
-        old.sprite.material.dispose();
-      }
       const angle = rand(0, Math.PI * 2);
       const vel = new Vector3(Math.cos(angle), 0, Math.sin(angle)).multiplyScalar(rand(0.3, 1) * speed * (opts.spread ?? 1));
       if (opts.dir) vel.addScaledVector(opts.dir, rand(0.5, 1) * speed);
-      vel.y = rand(0.4, 1.4);
-      const sprite = new Sprite(new SpriteMaterial({ map: this.glow, color: opts.color ?? 0xc9bca4, transparent: true, depthWrite: false, opacity: 0 }));
+      vel.y = rand(0.4, 1.4) * (opts.rise ?? 1);
+      const sprite = new Sprite(new SpriteMaterial({ map: this.softMask, color: opts.color ?? 0xc9bca4, transparent: true, depthWrite: false, opacity: 0 }));
       sprite.position.copy(at).add(v.set(rand(-0.5, 0.5), rand(0.15, 0.5), rand(-0.5, 0.5)));
-      this.scene.add(sprite);
       const max = rand(0.6, 1.15);
-      this.puffs.push({ sprite, vel, life: max, max, from: rand(0.9, 1.5) * size, to: rand(2.6, 4.2) * size, alpha: rand(0.45, 0.7) });
+      this.addPuff({ sprite, vel, life: max, max, from: rand(0.9, 1.5) * size, to: rand(2.6, 4.2) * size, alpha: rand(0.45, 0.7) * (opts.opacity ?? 1) });
     }
   }
 
-  /** Язычки стихии (пламя, морозный пар, ядовитый дым): светящиеся клубы поднимаются и тают. */
-  flame(at: Vector3, color: number, count = 1, size = 1, rise = 3) {
-    for (let i = 0; i < count; i++) {
-      if (this.puffs.length >= MAX_PUFFS) {
-        const old = this.puffs.shift()!;
-        this.scene.remove(old.sprite);
-        old.sprite.material.dispose();
-      }
-      const sprite = new Sprite(new SpriteMaterial({ map: this.glow, color, transparent: true, depthWrite: false, opacity: 0, blending: AdditiveBlending }));
-      sprite.position.copy(at).add(v.set(rand(-0.3, 0.3), rand(-0.1, 0.3), rand(-0.3, 0.3)));
-      this.scene.add(sprite);
-      const max = rand(0.35, 0.7);
-      this.puffs.push({ sprite, vel: new Vector3(rand(-0.5, 0.5), rand(0.7, 1.3) * rise, rand(-0.5, 0.5)), life: max, max, from: rand(1.1, 1.6) * size, to: rand(0.2, 0.5) * size, alpha: rand(0.7, 1) });
+  smoke(at: Vector3, scale: number) {
+    const sprite = new Sprite(new SpriteMaterial({ map: this.softMask, color: FIRE_SMOKE_COLOR, transparent: true, depthWrite: false, opacity: 0 }));
+    sprite.position.copy(at).addScaledVector(UP, 0.12 * scale);
+    const vel = new Vector3(rand(-0.45, 0.45), rand(2.1, 2.7), rand(-0.45, 0.45)).multiplyScalar(scale);
+    const max = rand(0.85, 1.15);
+    this.addPuff({ sprite, vel, life: max, max, from: 0.39 * scale, to: 1.04 * scale, alpha: rand(0.38, 0.50) });
+  }
+
+  private addPuff(puff: Puff) {
+    if (this.puffs.length >= MAX_PUFFS) {
+      const old = this.puffs.shift()!;
+      this.scene.remove(old.sprite);
+      old.sprite.material.dispose();
     }
+    this.scene.add(puff.sprite);
+    this.puffs.push(puff);
   }
 
   /** Мягкая вспышка-блик и короткий точечный свет. */
   flash(at: Vector3, color: number, size: number, life = 0.16, lightPower = 0) {
-    const sprite = new Sprite(new SpriteMaterial({ map: this.glow, color, transparent: true, blending: AdditiveBlending, depthWrite: false, depthTest: false }));
+    const sprite = new Sprite(new SpriteMaterial({ map: this.softMask, color, transparent: true, blending: AdditiveBlending, depthWrite: false, depthTest: false }));
     sprite.position.copy(at);
     this.scene.add(sprite);
     this.flashes.push({ sprite, life, max: life, size });
@@ -258,6 +277,7 @@ export class Fx {
   }
 
   update(dt: number) {
+    this.elements?.update(dt);
     // осколки
     let n = 0;
     for (let i = this.chunks.length - 1; i >= 0; i--) {
@@ -269,7 +289,7 @@ export class Fx {
       }
       c.vel.y += GRAVITY * dt;
       c.pos.addScaledVector(c.vel, dt);
-      const floor = c.size / 2;
+      const floor = this.floorY + c.size / 2;
       if (c.pos.y < floor) {
         c.pos.y = floor;
         if (c.vel.y < -1.5) {
@@ -314,17 +334,18 @@ export class Fx {
       p.vel.multiplyScalar(Math.max(0, 1 - p.drag * dt));
       p.vel.y += GRAVITY * p.grav * dt;
       p.pos.addScaledVector(p.vel, dt);
-      if (p.pos.y < 0.03) {
-        p.pos.y = 0.03;
-        p.vel.y *= -0.4;
+      if (p.pos.y < this.floorY + 0.03 && Math.hypot(p.pos.x, p.pos.z) <= this.floorRadius) {
+        p.pos.y = this.floorY + 0.03;
+        p.vel.y *= -p.bounce;
       }
     }
     for (const p of this.sparks) {
       const a = p.life / p.max;
       const speed = p.vel.length();
       const len = Math.max(0.08, Math.min(1.6, speed * 0.045)) * p.len;
+      const width = (0.05 + 0.05 * a) * p.width;
       q.setFromUnitVectors(UP, v.copy(p.vel).normalize());
-      this.sparkMesh.setMatrixAt(n, m4.compose(p.pos, q, s.set(0.05 + 0.05 * a, len, 0.05 + 0.05 * a)));
+      this.sparkMesh.setMatrixAt(n, m4.compose(p.pos, q, s.set(width, len, width)));
       this.sparkMesh.setColorAt(n, this.tmpColor.copy(p.color).multiplyScalar(0.25 + 1.4 * a));
       n++;
     }
@@ -362,7 +383,7 @@ export class Fx {
         this.flashes.splice(i, 1);
       }
     }
-    // пыль
+    // пыль и дым
     for (let i = this.puffs.length - 1; i >= 0; i--) {
       const p = this.puffs[i];
       p.life -= dt;
@@ -386,13 +407,25 @@ export class Fx {
   }
 
   dispose() {
+    this.elements?.dispose();
+    this.scene.remove(this.chunkMesh, this.blockMesh, this.sparkMesh, this.light);
+    this.chunkMesh.dispose();
+    this.blockMesh.dispose();
+    this.sparkMesh.dispose();
     this.chunkMesh.geometry.dispose();
     (this.chunkMesh.material as MeshLambertMaterial).dispose();
     (this.blockMesh.material as MeshStandardMaterial).dispose();
     this.sparkMesh.geometry.dispose();
     (this.sparkMesh.material as MeshBasicMaterial).dispose();
-    this.glow.dispose();
-    for (const r of this.rings) r.mesh.geometry.dispose();
-    for (const p of this.puffs) p.sprite.material.dispose();
+    this.softMask.dispose();
+    for (const { mesh } of this.rings) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      (mesh.material as MeshBasicMaterial).dispose();
+    }
+    for (const { sprite } of [...this.puffs, ...this.flashes]) {
+      sprite.removeFromParent();
+      sprite.material.dispose();
+    }
   }
 }

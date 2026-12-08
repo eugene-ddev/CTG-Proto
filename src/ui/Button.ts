@@ -9,6 +9,8 @@ import { resizeWoodSlice, woodButtonTexture, type ButtonVariant } from './woodTe
 const WOOD_BUTTON_EDGES = [42, 42, 37, 44] as const;
 const CARVED_BUTTON_EDGES = [62, 62, 40, 44] as const;
 const WIDE_CARVED_BUTTON_EDGES = [82, 82, 38, 44] as const;
+const LABEL_Y = -2;
+type ButtonIcon = Phaser.GameObjects.GameObject & Phaser.GameObjects.Components.Transform;
 
 export interface ButtonOpts {
   /** brown — главное действие, beige — второстепенное. */
@@ -16,6 +18,9 @@ export interface ButtonOpts {
   width?: number;
   height?: number;
   size?: number;
+  hoverScale?: number;
+  /** Иконка рисуется вокруг (0, 0), центра фона кнопки. */
+  icon?: ButtonIcon;
   onClick?: () => void;
 }
 
@@ -26,6 +31,9 @@ export class Button extends Phaser.GameObjects.Container {
   private readonly label: Phaser.GameObjects.Text;
   private readonly labelSize: number;
   private readonly wood: boolean;
+  private readonly icon?: ButtonIcon;
+  private readonly iconScaleY: number;
+  private readonly hoverScale: number;
   /** Зона нажатия — для подсказок поверх кнопки. */
   readonly hit: Phaser.GameObjects.Zone;
   private enabled = true;
@@ -38,20 +46,25 @@ export class Button extends Phaser.GameObjects.Container {
     const h = opts.height ?? 56;
     this.onClick = opts.onClick;
     this.wood = usesWoodTheme(scene);
+    this.icon = opts.icon;
+    this.iconScaleY = opts.icon?.scaleY ?? 1;
+    this.hoverScale = opts.hoverScale ?? 1.04;
 
     const [normal, pressed] = this.textures(variant, w / h);
     const corner = this.wood ? 10 : 12;
     this.normal = scene.add.nineslice(0, 0, normal, undefined, w, h, corner, corner, 10, this.wood ? 12 : 14);
     this.pressed = scene.add.nineslice(0, 2, pressed, undefined, w, h - 4, corner, corner, 10, this.wood ? 12 : 10).setVisible(false);
     this.labelSize = opts.size ?? Math.round(h * (this.wood ? 0.34 : 0.5));
-    this.label = text(scene, 0, -2, '', {
+    this.label = text(scene, 0, LABEL_Y, '', {
       kind: this.wood ? 'body' : 'display',
       size: this.labelSize,
       weight: this.wood ? 700 : undefined,
     }).setOrigin(0.5);
     if (this.wood) this.label.setFontFamily(FONT.body);
     this.hit = scene.add.zone(0, 0, w, h).setInteractive({ useHandCursor: true });
-    this.add([this.normal, this.pressed, this.label, this.hit]);
+    this.add([this.normal, this.pressed, this.label]);
+    if (this.icon) this.add(this.icon.setPosition(this.normal.x, this.normal.y));
+    this.add(this.hit);
     this.setSize(w, h);
     this.setCaption(caption);
     this.setVariant(variant);
@@ -112,7 +125,12 @@ export class Button extends Phaser.GameObjects.Container {
   private press(on: boolean) {
     this.normal.setVisible(!on);
     this.pressed.setVisible(on);
-    this.label.setY(on ? 0 : -2);
+    this.label.setY(on ? 0 : LABEL_Y);
+    if (this.icon) {
+      const background = on ? this.pressed : this.normal;
+      const scaleY = background.displayHeight / this.normal.displayHeight;
+      this.icon.setScale(this.icon.scaleX, this.iconScaleY * scaleY).setPosition(background.x, background.y);
+    }
   }
 
   private textures(variant: ButtonVariant, aspect: number) {
@@ -124,6 +142,6 @@ export class Button extends Phaser.GameObjects.Container {
   }
 
   private hover(on: boolean) {
-    this.scene.tweens.add({ targets: this, scale: on ? 1.04 : 1, duration: 90 });
+    this.scene.tweens.add({ targets: this, scale: on ? this.hoverScale : 1, duration: 90 });
   }
 }

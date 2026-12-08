@@ -3,10 +3,11 @@
 import Phaser from 'phaser';
 import type { CellInfo, GemInfo, UpgradeInfo } from '../core/upgrade';
 import { COMBAT, getItem } from '../data/catalog';
+import { MAX_ARTIFACT_LEVEL } from '../data/artifacts';
 import { perkOf } from '../core/battle';
 import { createSpreadView } from './SpreadView';
-import { PATTERN_LABEL, effectDescription, itemDescription, itemRows, itemSummary, patternDescription, weaponPerkText } from '../data/labels';
-import type { Item, ItemKind } from '../data/types';
+import { artifactUpgradeText, effectDescription, itemDescription, itemRows, itemSummary, weaponPerkText } from '../data/labels';
+import type { ArtifactSettings, Item, ItemKind } from '../data/types';
 import { createItemIcon, type PotionCharges } from './ItemIcon';
 import { dottedLine } from './Panel';
 import type { ScrollArea } from './ScrollArea';
@@ -29,8 +30,10 @@ export interface ItemInfoRow {
 }
 
 export interface ItemInfoOpts {
+  iconSize?: number;
   count?: number;
   potionCharges?: PotionCharges;
+  artifactSettings?: ArtifactSettings;
   /** Прокачка оружия (камни) и ячейки камней — строки «есть / нужно» и что даст уровень. */
   up?: UpgradeInfo | null;
   cell?: CellInfo | null;
@@ -47,7 +50,7 @@ export function fillItemInfo(scene: Phaser.Scene, area: ScrollArea, item: Item, 
   const c = area.content;
   c.removeAll(true);
   const w = area.w;
-  const iconSize = o.up ? 100 : 130;
+  const iconSize = o.iconSize ?? (o.up ? 100 : 130);
   const icon = createItemIcon(scene, item, iconSize, o.potionCharges) as Phaser.GameObjects.Components.Transform & Phaser.GameObjects.GameObject;
   icon.setPosition(w / 2, iconSize / 2 + 4);
   c.add(icon);
@@ -55,10 +58,10 @@ export function fillItemInfo(scene: Phaser.Scene, area: ScrollArea, item: Item, 
   const name = text(scene, 0, y, item.name, { kind: 'display', size: 22, wrap: w });
   c.add(name);
   y += name.height + 6;
-  const kindLine = `${KIND_LABEL[item.kind]} · ${itemSummary(item)}${(o.count ?? 1) > 1 ? ` · ×${o.count}` : ''}`;
+  const kindLine = `${KIND_LABEL[item.kind]} · ${itemSummary(item, o.artifactSettings)}${(o.count ?? 1) > 1 ? ` · ×${o.count}` : ''}`;
   y += area.addLines(0, y, kindLine, { size: 13, color: COLOR.inkQuiet, wrap: w, lineGap: LINE_GAP });
   y += 14;
-  const rows: ItemInfoRow[] = [...(o.extraRows ?? []), ...itemRows(item).filter((r) => r.label !== 'Свойства' && !(item.kind === 'weapon' && r.label === 'Удар'))];
+  const rows: ItemInfoRow[] = [...(o.extraRows ?? []), ...itemRows(item, o.artifactSettings).filter((r) => r.label !== 'Свойства' && !(item.kind === 'weapon' && r.label === 'Удар'))];
   const { up } = o;
   for (const r of rows) {
     // строка — один контейнер, чтобы скрывалась целиком
@@ -78,7 +81,10 @@ export function fillItemInfo(scene: Phaser.Scene, area: ScrollArea, item: Item, 
     c.add(row);
     y += 20;
     y += area.addLines(0, y, r.value, { size: 13, color: r.color ?? COLOR.ink, wrap: w, lineGap: LINE_GAP });
-    c.add(dottedLine(scene, 0, y + 3, w, 0x9a7a58));
+    c.add(scene.add.container(0, y + 3, [
+      dottedLine(scene, 0, 0, w, 0x9a7a58),
+      scene.add.zone(0, 0, w, 1).setOrigin(0),
+    ]));
     y += ROW_H - 16;
   }
   if (item.kind === 'weapon') {
@@ -101,9 +107,28 @@ export function fillItemInfo(scene: Phaser.Scene, area: ScrollArea, item: Item, 
       const view = createSpreadView(scene, w / 2, y + 42, w, 84, pattern, perk).setAlpha(on ? 1 : 0.45);
       c.add(view);
       y += 88;
-      const desc = lvl === 1 ? `${PATTERN_LABEL[pattern]}: ${patternDescription(pattern)}` : weaponPerkText(item.id, pattern, lvl);
+      const desc = weaponPerkText(item.id, pattern, lvl);
       y += area.addLines(0, y, desc.charAt(0).toUpperCase() + desc.slice(1), { size: 13, weight: on ? 700 : undefined, color, wrap: w, lineGap: LINE_GAP });
       y += 10;
+    }
+  }
+  if (item.kind === 'artifact' && item.artifact) {
+    y += 16;
+    c.add(text(scene, 0, y, 'ПРОКАЧКА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
+    y += 24;
+    for (let lvl = 1; lvl <= MAX_ARTIFACT_LEVEL; lvl++) {
+      const on = lvl <= item.itemLevel;
+      const color = on ? COLOR.ink : PALE;
+      const size = 44;
+      const model = createItemIcon(scene, { ...item, itemLevel: lvl }, size) as Phaser.GameObjects.Container;
+      c.add(model.setPosition(size / 2, y + size / 2).setAlpha(on ? 1 : 0.65));
+      const x = size + 12;
+      c.add(text(scene, x, y + 2, `Уровень ${lvl}`, { size: 13, weight: 700, color }));
+      const h = area.addLines(x, y + 22, artifactUpgradeText(item.artifact, lvl), { size: 13, color, wrap: w - x, lineGap: LINE_GAP });
+      y += Math.max(size, 22 + h) + 8;
+    }
+    if (up && up.reason !== 'max') {
+      y += area.addLines(0, y, `${getItem(up.resourceId).name} · нужно ${up.cost}, есть ${up.have}`, { size: 13, color: COLOR.inkQuiet, wrap: w, lineGap: LINE_GAP });
     }
   }
   y += 12;

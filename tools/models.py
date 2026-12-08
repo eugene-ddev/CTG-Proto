@@ -167,14 +167,19 @@ def club(level):
 
 
 def spear(level):
-    blocks = column(-2, 1, 0, WOOD) + [c(2, 0, WOOD if level == 1 else GOLD)]
-    top = 4 if level < 3 else 5
-    blocks += column(3, top, 0, STEEL) + [w(top + 1, 0, '-y', '-z', STEEL), w(4, 1, '-z', '+y', STEEL)]
-    if level >= 2:
-        blocks.append(w(4, -1, '+z', '+y', STEEL))
-    if level >= 3:
-        # листовидный наконечник и подток
-        blocks += [w(5, 1, '-z', '-y', STEEL), w(5, -1, '+z', '-y', STEEL), w(-3, 0, '+y', '-z', GOLD)]
+    shaft = column(-2, 1, 0, WOOD)
+    if level == 1:
+        return shaft + [c(2, 0, WOOD)] + column(3, 4, 0, STEEL) + [w(5, 0, '-y', '-z', STEEL), w(4, 1, '-z', '+y', STEEL)]
+    # Ур. 2: узкий длинный наконечник, золотая втулка и две симметричные скошенные кромки.
+    top = 5 if level == 2 else 6
+    blocks = shaft + [c(2, 0, GOLD)] + column(3, top, 0, STEEL) + [w(top + 1, 0, '-y', '-z', STEEL)]
+    for z, inward in [(-1, '+z'), (1, '-z')]:
+        blocks.append(w(4, z, inward, '+y', STEEL))
+        if level == 3:
+            # Широкий лист: центр с прямой кромкой, затем скошенное плечо у острия.
+            blocks += [c(5, z, STEEL), w(6, z, inward, '-y', STEEL)]
+    if level == 3:
+        blocks += [c(-3, 0, GOLD), w(-4, 0, '+y', '-z', STEEL)]
     return blocks
 
 

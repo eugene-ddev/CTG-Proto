@@ -1,22 +1,22 @@
+import { crossButton } from '../ui/CrossButton';
+import { selectTextTab, textTab } from '../ui/TextControl';
 import Phaser from 'phaser';
 import { PARCHMENT_ID, cubeCount, itemCount } from '../core/state';
 import { UNLOCK_COST, isUnlocked } from '../core/craft';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
-import { isDragRelease } from '../ui/dragGuard';
 import { BaseScene } from './BaseScene';
 import { SCENE, type CraftSceneData } from './keys';
 import { BLUEPRINT_KIND_LABEL, ROTATION_BLUEPRINTS, blueprintCost, blueprintsByKind, getItem } from '../data/catalog';
-import { STAT_LABEL, blueprintSummary, itemRows } from '../data/labels';
+import { STAT_LABEL, itemRows } from '../data/labels';
 import { STATS, type Blueprint, type BlueprintKind } from '../data/types';
 import { Card } from '../ui/Panel';
 import { Pager } from '../ui/Pager';
-import { woodCard } from '../ui/woodTextures';
-import { attachTooltip, type TooltipContent } from '../ui/Tooltip';
+import { BLUEPRINT_TILE_H as TILE_H, BLUEPRINT_TILE_W as TILE_W, BlueprintTile } from '../ui/BlueprintTile';
+import type { TooltipContent } from '../ui/Tooltip';
 import { withUpgrade } from '../ui/upgradeTip';
 import { text } from '../ui/text';
 import { WOOD_COLOR as COLOR, GAME_W } from '../ui/theme';
-import { VoxelView } from '../ui/VoxelView';
 import { store } from '../game/store';
 import { targetLabel } from '../core/craftTarget';
 
@@ -27,9 +27,7 @@ const PAGE_KEY = 'blueprints.page';
 const COLS = 4;
 const ROWS = 2;
 const PER_PAGE = COLS * ROWS;
-const TILE_W = 200;
-const TILE_H = 186;
-const GAP = 16;
+const ROW_GAP = 16;
 
 const tabLabel = (t: Tab) => (t === 'all' ? 'Все' : BLUEPRINT_KIND_LABEL[t]);
 /** Чертежи вкладки: сперва открытые, потом закрытые; внутри группы — прежний порядок. */
@@ -47,7 +45,7 @@ export class BlueprintsScene extends BaseScene {
   private tab: Tab = 'all';
   private page = 0;
   private pager!: Pager;
-  private tiles: Array<{ cost: number; costText: Phaser.GameObjects.Text }> = [];
+  private tiles: BlueprintTile[] = [];
 
   constructor() {
     super(SCENE.blueprints);
@@ -71,10 +69,7 @@ export class BlueprintsScene extends BaseScene {
     for (const tab of TABS) {
       // вкладка без чертежей (камни — только из наград) не показывается
       if (!tabItems(tab).length) continue;
-      const t = text(this, x, 0, `${tabLabel(tab)} ${tabItems(tab).length}`, { kind: 'display', size: 20, color: COLOR.inkQuiet }).setInteractive({
-        useHandCursor: true,
-      });
-      t.on('pointerup', () => !isDragRelease(this) && this.showTab(tab, 0));
+      const t = textTab(this, x, 0, `${tabLabel(tab)} ${tabItems(tab).length}`, 20, () => this.showTab(tab, 0));
       this.card.content.add(t);
       this.tabs.set(tab, t);
       x += t.width + 26;
@@ -83,9 +78,8 @@ export class BlueprintsScene extends BaseScene {
     this.card.content.add(this.grid);
 
     // листалка страниц: стрелки, колесо мыши, ← →
-    const py = 40 + ROWS * (TILE_H + GAP) + 10;
     const cx = this.card.innerW / 2;
-    this.pager = new Pager(this, cx, py - 8, (p) => this.showTab(this.tab, p));
+    this.pager = new Pager(this, cx, this.card.innerH - 20, (p) => this.showTab(this.tab, p));
     this.card.content.add(this.pager);
     this.input.on('wheel', (_p: unknown, _o: unknown, _dx: number, dy: number) => this.flip(dy > 0 ? 1 : -1));
     this.input.keyboard?.on('keydown-LEFT', () => this.flip(-1));
@@ -101,16 +95,11 @@ export class BlueprintsScene extends BaseScene {
   private targetLine(label: string) {
     const t = text(this, GAME_W / 2 - 14, 98, `Сборка для: ${label}`, { size: 17, color: COLOR.light }).setOrigin(0.5, 0);
     const x = t.x + t.width / 2 + 18;
-    const bg = this.add.circle(x, 109, 11, 0x8a2a1e).setStrokeStyle(2, 0x2b1a0a, 0.9).setInteractive({ useHandCursor: true });
-    const cross = text(this, x, 108, '×', { kind: 'mono', size: 17, weight: 700, color: '#ffffff' }).setOrigin(0.5);
-    attachTooltip(bg, () => ({ title: 'Сбросить: собирать без привязки к ячейке' }));
-    bg.on('pointerup', () => {
-      if (isDragRelease(this)) return;
+    const clear = crossButton(this, x, 109, () => {
       this.setCraftTarget(null);
       t.setText('Всё, что собирается из кубов').setX(GAME_W / 2);
-      bg.destroy();
-      cross.destroy();
-    });
+      clear.destroy();
+    }, 'Сбросить: собирать без привязки к ячейке', 11);
   }
 
   private pages(tab = this.tab) {
@@ -127,60 +116,32 @@ export class BlueprintsScene extends BaseScene {
     this.page = Phaser.Math.Clamp(page, 0, this.pages(tab) - 1);
     this.registry.set(TAB_KEY, tab);
     this.registry.set(PAGE_KEY, this.page);
-    for (const [k, t] of this.tabs) t.setColor(k === tab ? COLOR.ink : COLOR.inkQuiet).setFontStyle(k === tab ? 'bold' : '');
+    for (const [k, t] of this.tabs) selectTextTab(t, k === tab);
     this.pager.set(this.page, this.pages(tab));
     this.grid.removeAll(true);
     this.tiles = [];
-    const left = (this.card.innerW - (COLS * TILE_W + (COLS - 1) * GAP)) / 2;
+    const columnStep = (this.card.innerW - TILE_W) / (COLS - 1);
     tabItems(tab).slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((bp, i) => {
-      const x = left + (i % COLS) * (TILE_W + GAP);
-      const y = Math.floor(i / COLS) * (TILE_H + GAP);
-      this.grid.add(this.tile(bp, x, y));
+      const x = Math.round((i % COLS) * columnStep);
+      const y = Math.floor(i / COLS) * (TILE_H + ROW_GAP);
+      const locked = !isUnlocked(store.state, bp.id);
+      const tile = new BlueprintTile(this, x, y, bp, {
+        locked,
+        onClick: () => {
+          if (locked) this.confirmUnlock(bp);
+          else this.go(SCENE.craft, { blueprintId: bp.id } satisfies CraftSceneData);
+        },
+        tooltip: () => this.tooltip(bp),
+      });
+      this.tiles.push(tile);
+      this.grid.add(tile);
     });
     this.refreshTiles(cubeCount(store.state));
   }
 
   /** «Нужно / есть»: стоимость красным, если кубов не хватает (зайти в чертёж можно всё равно). */
   private refreshTiles(cubes: number) {
-    for (const t of this.tiles) t.costText.setColor(cubes >= t.cost ? COLOR.ink : COLOR.lose);
-  }
-
-  private tile(bp: Blueprint, x: number, y: number) {
-    const c = this.add.container(x, y);
-    const bg = woodCard(this, TILE_W, TILE_H, 0.31);
-    // вся плитка — кнопка: клик открывает сборку по чертежу
-    const hover = this.add.graphics().lineStyle(3, 0x4a2a12, 1).strokeRoundedRect(1, 1, TILE_W - 2, TILE_H - 2, 8).setVisible(false);
-    const hit = this.add.zone(TILE_W / 2, TILE_H / 2, TILE_W, TILE_H).setInteractive({ useHandCursor: true });
-    hit.on('pointerover', () => hover.setVisible(true)).on('pointerout', () => hover.setVisible(false));
-    const locked = !isUnlocked(store.state, bp.id);
-    hit.on('pointerup', () => {
-      if (isDragRelease(this)) return;
-      if (locked) this.confirmUnlock(bp);
-      else this.go(SCENE.craft, { blueprintId: bp.id } satisfies CraftSceneData);
-    });
-    attachTooltip(hit, () => this.tooltip(bp));
-    // стоимость — справа в строке с названием; модель занимает всё место над подписями; персонажи повёрнуты на 180°, как в «Персонажах»
-    const nameY = TILE_H - 66;
-    const inset = 31;
-    const view = new VoxelView(this, TILE_W / 2, 72, { blocks: bp.blocks, width: TILE_W - 62, height: 83, maxBlockPx: 24, neutral: true, yaw: bp.kind === 'character' ? 180 : 0 });
-    const cost = blueprintCost(bp);
-    const costText = text(this, TILE_W - inset, nameY + 3, locked ? 'ЗАКРЫТ' : `${cost} куб.`, {
-      size: 12, weight: 700, color: locked ? COLOR.lose : COLOR.ink,
-    }).setOrigin(1, 0);
-    const name = text(this, inset, nameY, bp.name, { kind: 'display', size: 18 });
-    const titleW = TILE_W - 2 * inset - costText.width - 8;
-    if (name.width > titleW) name.setFontSize(Math.floor(18 * titleW / name.width));
-    const summary = text(this, inset, nameY + 22, blueprintSummary(bp), { size: 11, color: COLOR.inkQuiet });
-    summary.setScale(Math.min(1, (TILE_W - 2 * inset) / summary.width));
-    c.add([bg, view, name, summary, costText, hover, hit]);
-    if (locked) {
-      // закрытый чертёж: модель бледнее, вместо цены — «закрыт»; клик предлагает открыть за пергамент
-      view.setAlpha(0.35);
-      name.setColor(COLOR.inkQuiet);
-      return c;
-    }
-    this.tiles.push({ cost, costText });
-    return c;
+    for (const tile of this.tiles) tile.setAvailableCubes(cubes);
   }
 
   /** Закрытый чертёж: открыть за чистый пергамент (выпадает за серию арены). */

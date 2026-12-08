@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { BLUEPRINTS, EFFECTS, ITEMS, START, blueprintCost, getBlueprint, hasItem } from '../catalog';
+import { BLUEPRINTS, EFFECTS, ITEMS, START, blueprintCost, getBlueprint, hasItem, itemModel } from '../catalog';
+import { prepareModel, projectedExtent, projectModel } from '../../render/iso';
 
 describe('каталог', () => {
-  it('2 персонажа, 12 чертежей снаряжения и сумок, 1 камень, 2 флакона', () => {
+  it('2 персонажа, 17 чертежей снаряжения и сумок, 1 камень, 2 флакона', () => {
     expect(BLUEPRINTS.filter((b) => b.kind === 'character')).toHaveLength(2);
-    expect(BLUEPRINTS.filter((b) => ['weapon', 'artifact', 'bag'].includes(b.kind))).toHaveLength(12);
+    expect(BLUEPRINTS.filter((b) => ['weapon', 'artifact', 'bag'].includes(b.kind))).toHaveLength(17);
     expect(BLUEPRINTS.filter((b) => b.kind === 'gem')).toHaveLength(1);
     expect(BLUEPRINTS.filter((b) => b.kind === 'potion')).toHaveLength(2);
   });
@@ -48,7 +49,7 @@ describe('каталог', () => {
 });
 
 describe('модели оружия и сумок', () => {
-  const handmade = BLUEPRINTS.filter((bp) => bp.kind === 'weapon' || bp.kind === 'bag');
+  const handmade = BLUEPRINTS.filter((bp) => bp.kind === 'weapon' || bp.kind === 'bag' || bp.kind === 'artifact');
   const models = handmade.flatMap((bp) => [bp.blocks, ...('levelBlocks' in bp ? bp.levelBlocks ?? [] : [])].map((blocks, k) => ({ id: `${bp.id} ур. ${k + 1}`, blocks })));
   it('все детали одного размера и стоят в целых клетках, по одной в клетке', () => {
     for (const { id, blocks } of models) {
@@ -68,8 +69,28 @@ describe('модели оружия и сумок', () => {
       expect(bp.levelBlocks![1].length, bp.id).toBeGreaterThan(bp.levelBlocks![0].length);
     }
   });
-  it('кватернион есть у блоков из выгрузки Unity (артефакт, зелья, камень)', () => {
-    for (const bp of BLUEPRINTS) if (bp.kind === 'artifact' || bp.kind === 'potion' || bp.kind === 'gem') for (const b of bp.blocks) expect(b.quat, bp.id).toHaveLength(4);
+  it('модели артефактов всех уровней различаются, стыкуются и проецируются', () => {
+    for (const bp of handmade) {
+      if (bp.kind !== 'artifact' || !('levelBlocks' in bp)) continue;
+      const models = [1, 2, 3].map((level) => itemModel(bp.itemId, level)!.blocks);
+      expect(new Set(models.map((blocks) => blocks.length)).size, bp.id).toBe(3);
+      for (const blocks of models.slice(1)) {
+        const connected = new Set([blocks[0]]);
+        for (const block of connected) {
+          for (const next of blocks) {
+            if (block.pos.reduce((distance, x, axis) => distance + Math.abs(x - next.pos[axis]), 0) === 1) connected.add(next);
+          }
+        }
+        expect(connected.size, bp.id).toBe(blocks.length);
+        expect(blocks.every((block) => !!block.color && block.rot.every((angle) => angle % 90 === 0)), bp.id).toBe(true);
+        const extent = projectedExtent(projectModel(prepareModel(blocks)));
+        expect(extent.maxX - extent.minX, bp.id).toBeGreaterThan(0);
+        expect(extent.maxY - extent.minY, bp.id).toBeGreaterThan(0);
+      }
+    }
+  });
+  it('кватернион есть у блоков из выгрузки Unity (зелья, камень)', () => {
+    for (const bp of BLUEPRINTS) if (bp.kind === 'potion' || bp.kind === 'gem') for (const b of bp.blocks) expect(b.quat, bp.id).toHaveLength(4);
   });
 });
 

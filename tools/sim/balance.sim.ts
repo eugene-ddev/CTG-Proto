@@ -12,7 +12,7 @@
 // Первый ход даёт преимущество, поэтому каждая пара играется поровну с обеих сторон.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { it } from 'vitest';
-import { getBlueprint, getItem } from '../../src/data/catalog';
+import { ITEMS, getBlueprint, getItem, outOfRotation } from '../../src/data/catalog';
 import { STAT_LABEL } from '../../src/data/labels';
 import type { CharacterBlueprint, EquipmentItem, Stat } from '../../src/data/types';
 import { generateOpponent } from '../../src/core/opponent';
@@ -21,7 +21,7 @@ import { BLOCK_DURABILITY, DEFAULT_TARGET, createBattle, critOf, dodgeOf, runToE
 /** Боёв на ячейку матрицы (поровну с каждой стороны). */
 const N = Number(process.env.SIM_N ?? 200);
 const BP = getBlueprint('bp-lobster') as CharacterBlueprint;
-const WEAPONS = ['rustyDagger', 'rustySword', 'rustyAxe', 'rustyClub', 'rustyHammer'] // копьё и нож вне ротации (0.0.73);
+const WEAPONS = ITEMS.filter((item) => item.kind === 'weapon' && !outOfRotation(item.id)).map((item) => item.id);
 
 /** Билд лобстера: m кубов главной статы (по умолчанию 14), 6 Брони, 10 Выносливости, 6 Удачи, 2 второй статы урона. */
 function build(main: 'Strength' | 'Dexterity', m = 14): Stat[] {
@@ -50,11 +50,11 @@ function winRate(mkA: (m: number) => FighterInput, mkB: (m: number) => FighterIn
   let wins = 0;
   for (let k = 0; k < N; k++) {
     const seed = seed0 + k;
-    const first = k % 2 === 0;
+    const first = k % 2 === 0 ? 'player' : 'enemy';
     const a = mkA(mainOf(k, 0));
     const b = mkB(mainOf(k, 1));
-    const r = runToEnd(first ? createBattle(seed, a, b) : createBattle(seed, b, a));
-    wins += r.over!.winner === (first ? 'player' : 'enemy') ? 1 : 0;
+    const r = runToEnd(createBattle(seed, a, b, first));
+    wins += r.over!.winner === 'player' ? 1 : 0;
     totals.fights++;
     totals.turns += r.turn;
     if (r.over!.reason === 'turns') totals.limit++;
@@ -175,13 +175,20 @@ it('balance', () => {
         const pc = critOf(b.player), ed = dodgeOf(b.enemy);
         const from = b.log.length;
         runStep(b);
+        let lastSlot = -1;
         for (const e of b.log.slice(from)) {
           if (e.t === 'attack' && e.side === 'player') {
             last = e.weapon;
             if (e.weapon !== 'Кулак') {
               procs.atk++; procs.critExp += pc; if (e.crit) procs.crit++;
-              procs.def++; procs.dodgeExp += ed; if (e.outcome === 'evade') procs.dodge++;
+              // Один бросок уворота на применение оружия, даже если в серии несколько ударов.
+              if (e.slot !== lastSlot && e.outcome !== 'shield') {
+                procs.def++;
+                procs.dodgeExp += ed;
+                if (e.outcome === 'evade') procs.dodge++;
+              }
             }
+            lastSlot = e.slot;
             if (e.outcome === 'hit' && e.weapon !== 'Кулак') { hits++; dmg += e.damage; }
           }
           if (e.t === 'break' && e.side === 'enemy' && last !== 'Кулак') broken++;

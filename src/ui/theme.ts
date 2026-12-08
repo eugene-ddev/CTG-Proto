@@ -1,5 +1,6 @@
 import type Phaser from 'phaser';
 
+export const GAME_TITLE = 'CUBER ARENA';
 export const GAME_W = 1280;
 export const GAME_H = 720;
 
@@ -50,7 +51,7 @@ export const WOOD = {
   bevel: '#1f140e',
   brass: '#c89b54',
   brassLight: '#e6c37a',
-  parchment: '#efe2c6',
+  parchment: '#e0b97a',
   parchmentShade: '#dccaa5',
 } as const;
 

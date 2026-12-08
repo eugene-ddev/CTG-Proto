@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { panel } from './Panel';
 import { FONT } from './fonts';
+import { rectangularSelectionGlow } from './SelectionGlow';
 import { text } from './text';
 import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
 
@@ -33,7 +34,7 @@ export class TextField extends Phaser.GameObjects.Container {
   private focused = false;
   private readonly label: Phaser.GameObjects.Text;
   private readonly caret: Phaser.GameObjects.Rectangle;
-  private readonly frame: Phaser.GameObjects.Graphics;
+  private readonly glow: Phaser.GameObjects.NineSlice;
   private readonly wood: boolean;
   private readonly inset: number;
   private blink?: Phaser.Time.TimerEvent;
@@ -47,18 +48,14 @@ export class TextField extends Phaser.GameObjects.Container {
     this.wood = usesWoodTheme(scene);
     this.inset = this.wood ? 17 : 12;
     this.value = opts.value ?? '';
-    if (this.wood) {
-      this.add([
-        panel(scene, 0, 0, opts.width, h, 'brown'),
-        panel(scene, 7, 6, opts.width - 14, h - 12, 'insetLight'),
-      ]);
-    } else this.add(panel(scene, 0, 0, opts.width, h, 'insetLight'));
+    this.glow = rectangularSelectionGlow(scene, opts.width / 2, h / 2, opts.width, h);
+    this.add(this.glow);
+    this.add(panel(scene, 0, 0, opts.width, h, this.wood ? 'framedParchment' : 'insetLight'));
     this.label = text(scene, this.inset, h / 2, '', { size: 19, weight: 500, color: COLOR.ink })
       .setFontFamily(FONT.body).setOrigin(0, 0.5);
     this.caret = scene.add.rectangle(0, h / 2, 2, h - 16, 0x4a2a12).setOrigin(0, 0.5).setVisible(false);
-    this.frame = scene.add.graphics();
     const hit = scene.add.zone(0, 0, opts.width, h).setOrigin(0).setInteractive({ useHandCursor: true });
-    this.add([this.label, this.caret, this.frame, hit]);
+    this.add([this.label, this.caret, hit]);
     this.setSize(opts.width, h);
 
     this.domInput = typeof document === 'undefined' ? null : this.createInput();
@@ -230,7 +227,6 @@ export class TextField extends Phaser.GameObjects.Container {
       }
     }
     this.caret.setX(this.inset + (empty ? 0 : this.label.width) + 1).setVisible(this.focused);
-    this.frame.clear();
-    if (this.focused) this.frame.lineStyle(2, palette.highlight, 1).strokeRoundedRect(1, 1, this.opts.width - 2, (this.opts.height ?? 40) - 2, 6);
+    this.glow.setVisible(this.focused);
   }
 }

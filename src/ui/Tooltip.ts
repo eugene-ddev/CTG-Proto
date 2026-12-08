@@ -4,8 +4,9 @@ import { panel, dottedLine } from './Panel';
 import { text } from './text';
 import { COLOR, DEPTH, GAME_W, GAME_H, WOOD_COLOR, usesWoodTheme } from './theme';
 import { createSpreadView } from './SpreadView';
+import { createItemIcon } from './ItemIcon';
 import { PATTERN_LABEL } from '../data/labels';
-import type { WeaponPattern, WeaponPerk } from '../data/types';
+import type { Item, WeaponPattern, WeaponPerk } from '../data/types';
 
 export interface TooltipContent {
   title?: string;
@@ -19,7 +20,7 @@ export interface TooltipContent {
   /** Схема удара оружия — рисуется кубами после строк (вместо строки «Удар»). */
   strike?: { pattern: WeaponPattern; perk?: WeaponPerk; desc: string };
   /** Уровни прокачки (Alt): подпись, схема удара, описание; on — уровень взят (тёмный), иначе бледнее. */
-  levels?: Array<{ label: string; desc: string; on: boolean; pattern: WeaponPattern; perk?: WeaponPerk }>;
+  levels?: Array<{ label: string; desc: string; on: boolean } & ({ pattern: WeaponPattern; perk?: WeaponPerk } | { icon: Item })>;
 }
 
 const WIDTH = 260;
@@ -124,6 +125,17 @@ export class Tooltip {
         cy += 10;
       }
       const color = lv.on ? palette.ink : LEVEL_PALE;
+      if ('icon' in lv) {
+        const size = 44;
+        const icon = createItemIcon(s, lv.icon, size) as Phaser.GameObjects.Container;
+        items.push(icon.setPosition(pad + size / 2, cy + size / 2).setAlpha(lv.on ? 1 : 0.65));
+        const left = pad + size + 10;
+        items.push(text(s, left, cy, lv.label, { size: 14, weight: 700, color }));
+        const d = text(s, left, cy + 20, lv.desc, { size: 13, color, wrap: WIDTH - pad - left });
+        items.push(d);
+        cy += Math.max(size, 20 + d.height);
+        continue;
+      }
       items.push(text(s, pad, cy, lv.label, { size: 14, weight: 700, color }));
       cy += 22;
       items.push(createSpreadView(s, WIDTH / 2, cy + 38, WIDTH - pad * 2, 76, lv.pattern, lv.perk).setAlpha(lv.on ? 1 : 0.45));

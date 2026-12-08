@@ -3,9 +3,8 @@
 // и уходит на сервер, который исполняет его сам над состоянием из базы и сверяет итог. Разошлись — берётся
 // состояние сервера.
 import { BLUEPRINTS, COMBAT, ITEMS, START, maxStackOf } from '../data/catalog';
-import type { ArenaRun } from '../core/arena';
 import { browserStorage, type KeyValueStorage } from '../core/save';
-import { SHARD_ID, SHARD_STACK, addCubes, addItem, createInitialState, newCharacterPotions, normalizeCharacter, normalizeState, type PlayerState } from '../core/state';
+import { addCubes, createInitialState, newCharacterPotions, normalizeCharacter, normalizeState, type PlayerState } from '../core/state';
 import { freshArenaProfile, setSeriesRetries, type ArenaProfile } from '../core/arena';
 import { applyAction, isServerSeeded, stateHash, type ActionArgs, type ActionCall, type ActionName } from '../core/actions';
 import { randomSeed } from '../core/rng';
@@ -24,7 +23,7 @@ export type SyncStatus = 'local' | 'saved' | 'saving' | 'error';
 export type ActResult =
   | { ok: true; rev: number; hash: string; state?: PlayerState; arena?: ArenaProfile }
   /** rejected — действие отклонено сервером, conflict — ревизия устарела (игра в другой вкладке): берём состояние сервера. */
-  | { ok: false; reason: 'rejected' | 'conflict'; state: PlayerState; rev: number; action?: string };
+  | { ok: false; reason: 'rejected' | 'conflict'; state: PlayerState; rev: number; action?: string; arena?: ArenaProfile };
 
 /** Сервер для стора. Реализация — net/client.ts; в тестах не подключается. */
 export interface Remote {
@@ -210,6 +209,7 @@ export class Store {
       if (this.queue.length || this.sent) await new Promise((r) => setTimeout(r, 100));
     }
     if (this.queue.length || this.sent) return false;
+    if (this.requesting) return false;
     this.requesting = true;
     this.setStatus('saving');
     try {
@@ -220,7 +220,7 @@ export class Store {
         this.adopt(res);
         return false;
       }
-      this.adopt(res.state ? { state: res.state, rev: res.rev } : await remote.read());
+      this.adopt(res.state ? { state: res.state, rev: res.rev, arena: res.arena } : await remote.read());
       return true;
     } catch {
       this.requesting = false;
@@ -321,28 +321,25 @@ interface LegacyModel {
  *   модели без стат блоков раскрашиваются по распределению по умолчанию.
  */
 export function migrate(input: PlayerState & { models?: LegacyModel[]; cubes?: number; shards?: number }): PlayerState {
-  const { models = [], cubes: oldCubes, shards: oldShards, ...rest } = input;
-  // сейвы до версии 2: кубы и осколки были счётчиками — теперь это предметы (осколки серии — туда же)
-  const runShards = (rest.arenaRun as { shards?: number } | null)?.shards ?? 0;
-  const oldRun = rest.arenaRun ? (({ shards: _s, ...r }) => r)(rest.arenaRun as ArenaRun & { shards?: number }) : null;
+  const { models = [], cubes: oldCubes, ...rest } = input;
+  const state = normalizeState(rest);
+  const run = state.arenaRun;
   let s: PlayerState = {
-    ...rest,
-    arenaRun: oldRun && rest.characters.some((c) => c.uid === oldRun.charUid) ? oldRun : null,
-    bags: rest.bags ?? {},
+    ...state,
+    arenaRun: run && state.characters.some((c) => c.uid === run.charUid) ? run : null,
+    bags: state.bags ?? {},
     // до версии 4 все чертежи были открыты (в 3-й стартовый набор ещё менялся) — теперь открыты стартовые,
     // остальные открываются пергаментом
     unlockedBlueprints: START.unlockAllBlueprints ? BLUEPRINTS.map((b) => b.id)
       : (rest.version ?? 1) < 4 ? (START.blueprints ?? []).filter(hasBlueprint) : rest.unlockedBlueprints.filter(hasBlueprint),
     manuallyCrafted: rest.manuallyCrafted.filter(hasBlueprint),
     // уровни оружия 1–3 (этап 8): старые 2–100 → 3
-    inventory: rest.inventory.filter((e) => hasItem(e.itemId) && getItem(e.itemId).kind !== 'potion' && getItem(e.itemId).kind !== 'bag').map(clampLevel),
-    characters: rest.characters
+    inventory: state.inventory.filter((e) => hasItem(e.itemId) && getItem(e.itemId).kind !== 'potion' && getItem(e.itemId).kind !== 'bag').map(clampLevel),
+    characters: state.characters
       .filter((c) => hasBlueprint(c.blueprintId))
       .map((c) => normalizeCharacter({ ...c, bag: Array.isArray(c.bag) ? c.bag.map((e) => (e && hasItem(e.itemId) ? clampLevel(e) : null)) : [], equipment: c.equipment.map((e) => (e && hasItem(e.itemId) ? clampLevel(e) : null)) })),
   };
   if (oldCubes) s = addCubes(s, oldCubes);
-  if ((oldShards ?? 0) + runShards > 0) s = addItem(s, SHARD_ID, (oldShards ?? 0) + runShards, SHARD_STACK);
-  s = normalizeState({ ...s, version: s.version ?? 1 });
   for (const m of models) {
     if (!hasBlueprint(m.blueprintId)) continue;
     const bp = getBlueprint(m.blueprintId);

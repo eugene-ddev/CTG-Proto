@@ -1,57 +1,35 @@
+import { arenaFighterPicker } from '../ui/ArenaFighterPicker';
+import { screenNavigation, screenTitle, type NavTab, type ScreenTitleOpts } from '../ui/ScreenHeader';
 import Phaser from 'phaser';
+import { DEFAULT_SERIES_LENGTH, isSeriesLength } from '../core/arena';
 import { cubeCount } from '../core/state';
 import type { CraftTarget } from '../core/craftTarget';
-import { isDragRelease } from '../ui/dragGuard';
-import { drawArenaBackground } from '../ui/Background';
+import { drawArenaBackground, solidBackground } from '../ui/Background';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
+import { pvpExitDialog } from '../ui/PvpDialogs';
 import { isTyping } from '../ui/TextField';
-import { attachTooltip } from '../ui/Tooltip';
 import { text } from '../ui/text';
-import { COLOR, DEPTH, GAME_W, WOOD_COLOR, setWoodTheme } from '../ui/theme';
-import { fullscreenHelp, isFullscreen, showFullscreenControl, toggleFullscreen } from '../mobile';
+import { COLOR, setWoodTheme } from '../ui/theme';
 import { SCENE, type SceneKey } from './keys';
 import { store } from '../game/store';
 import type { PlayerState } from '../core/state';
-import { panel, type Card } from '../ui/Panel';
-import { getBlueprint, getItem, hasItem } from '../data/catalog';
-import { Pager } from '../ui/Pager';
-import { VoxelView } from '../ui/VoxelView';
-import { skinColorOf, skinPatternOf } from '../data/skins';
-import { STAT_COLOR } from '../ui/theme';
+import type { Card } from '../ui/Panel';
+import type { SeriesLength } from '../data/types';
 import type { OpponentSceneData } from './keys';
 
-export interface HeaderOpts {
-  title: string;
-  titleY?: number;
-  /** Мелкая строка над заголовком, как «БОЙ 1 / 1». */
-  kicker?: string;
-  /** Подзаголовок под заголовком. */
-  subtitle?: string;
+export interface HeaderOpts extends ScreenTitleOpts {
+  backgroundColor?: number;
   /** Куда ведёт кнопка «Назад» и ESC. null — кнопки нет. */
   back?: SceneKey | null;
   backData?: object;
-  /** Активная вкладка верхнего меню. С ней вместо заголовка и «В меню» — табы на все разделы. */
-  tab?: NavTab;
   /** Шапка показывает навигацию для предпросмотра отдельного экрана в UI-ките. */
   preview?: boolean;
 }
 
-export type NavTab = 'menu' | 'inventory' | 'blueprints' | 'characters' | 'arena' | 'rating';
-
-// первый экран и есть «Арена»: активный боец и «В бой»; экран противника подсвечивает его же
-const NAV: Array<[NavTab, string]> = [
-  ['menu', 'Арена'],
-  ['inventory', 'Инвентарь'],
-  ['blueprints', 'Чертежи'],
-  ['characters', 'Персонажи'],
-  ['rating', 'Рейтинг'],
-];
-const NAV_W = 168;
-const NAV_GAP = 8;
-
 const FADE_MS = 140;
 const CRAFT_TARGET_KEY = 'craft.target';
+const SERIES_LENGTH_KEY = 'arena.selectedLength';
 
 /** Общая основа экранов: фон, шапка, переходы с затемнением. */
 export abstract class BaseScene extends Phaser.Scene {
@@ -62,20 +40,14 @@ export abstract class BaseScene extends Phaser.Scene {
     setWoodTheme(this, true);
     // контекст сборки живёт только в «Чертежах» и крафте — любой другой экран его сбрасывает
     if (!opts.preview && this.scene.key !== SCENE.blueprints && this.scene.key !== SCENE.craft) this.setCraftTarget(null);
-    drawArenaBackground(this);
+    if (opts.backgroundColor === undefined) drawArenaBackground(this);
+    else solidBackground(this, opts.backgroundColor);
     this.cameras.main.fadeIn(FADE_MS, 0, 0, 0);
 
     if (opts.tab) {
-      this.navTabs(opts.tab, opts.preview);
-      // заголовок — активная вкладка; строка под табами — кикер и подзаголовок
-      const sub = [opts.kicker, opts.subtitle].filter(Boolean).join(' · ');
-      if (sub) text(this, GAME_W / 2, 98, sub, { size: 17, color: WOOD_COLOR.light }).setOrigin(0.5, 0);
-    } else {
-      if (opts.kicker) text(this, GAME_W / 2, 26, opts.kicker, { size: 18, color: WOOD_COLOR.lightQuiet, letterSpacing: 1 }).setOrigin(0.5, 0);
-      text(this, GAME_W / 2, opts.titleY ?? 46, opts.title, { kind: 'display', size: 52, color: WOOD_COLOR.title })
-        .setOrigin(0.5, 0).setStroke('#281509', 4);
-      if (opts.subtitle) text(this, GAME_W / 2, 108, opts.subtitle, { size: 18, color: WOOD_COLOR.light }).setOrigin(0.5, 0);
+      screenNavigation(this, opts.tab, (tab) => this.openTab(tab), opts.preview, opts.preview ? undefined : store.state.arenaRun?.fight);
     }
+    screenTitle(this, opts);
 
     const back = opts.back === undefined ? (opts.tab ? null : SCENE.menu) : opts.back;
     if (back) {
@@ -91,55 +63,9 @@ export abstract class BaseScene extends Phaser.Scene {
         if (!this.children.list.some((c) => c instanceof Modal) && !isTyping(this)) leave();
       });
     }
-    if (showFullscreenControl()) this.addFullscreenControl();
   }
 
-  private addFullscreenControl() {
-    let help: Phaser.GameObjects.Container | undefined;
-    const button = new Button(this, GAME_W - 35, 46, '', {
-      variant: 'wood', width: 58, height: 52, onClick: () => {
-        help?.destroy();
-        void toggleFullscreen().then((ok) => {
-          if (ok || !button.active || !this.sys.isActive()) return;
-          help?.destroy();
-          const w = 492;
-          const note = text(this, 20, 17, fullscreenHelp(), { size: 18, wrap: w - 40 });
-          const notice = this.add.container(GAME_W - w - 14, 78, [
-            panel(this, 0, 0, w, note.height + 34, 'light'), note,
-          ]).setDepth(DEPTH.tooltip);
-          help = notice;
-          this.time.delayedCall(7000, () => notice.destroy());
-        });
-      },
-    }).setDepth(2);
-    const icon = this.add.graphics({ y: -2 }).lineStyle(3, 0xfff3d6);
-    for (const x of [-12, 12]) {
-      for (const y of [-12, 12]) {
-        icon.lineBetween(x, y, x * 0.4, y);
-        icon.lineBetween(x, y, x, y * 0.4);
-      }
-    }
-    button.addAt(icon, button.getIndex(button.hit));
-    attachTooltip(button.hit, () => ({ title: isFullscreen() ? 'Выйти из полноэкранного режима' : 'На весь экран' }));
-  }
 
-  /** Верхнее меню-табы: из любого раздела в любой. */
-  private navTabs(active: NavTab, preview = false) {
-    const x0 = GAME_W / 2 - (NAV.length * NAV_W + (NAV.length - 1) * NAV_GAP) / 2 + NAV_W / 2;
-    NAV.forEach(([tab, label], i) => {
-      const on = tab === active || (tab === 'menu' && active === 'arena');
-      const run = preview ? null : store.state.arenaRun;
-      const caption = tab === 'menu' && run ? `Арена · бой ${run.fight}` : label;
-      const b = new Button(this, x0 + i * (NAV_W + NAV_GAP), 46, caption, {
-        variant: on ? 'brown' : 'wood',
-        width: NAV_W,
-        height: 54,
-        size: caption.length > 10 ? 17 : 22,
-        onClick: () => this.openTab(tab),
-      });
-      b.setDepth(1).setEnabled(!preview || on);
-    });
-  }
 
   /** Для какой ячейки бойца идёт сборка (пришли «+» → «К чертежам»). */
   protected get craftTarget(): CraftTarget | null {
@@ -148,6 +74,15 @@ export abstract class BaseScene extends Phaser.Scene {
 
   protected setCraftTarget(t: CraftTarget | null) {
     this.registry.set(CRAFT_TARGET_KEY, t);
+  }
+
+  protected get selectedSeriesLength(): SeriesLength {
+    const length: unknown = this.registry.get(SERIES_LENGTH_KEY);
+    return isSeriesLength(length) ? length : DEFAULT_SERIES_LENGTH;
+  }
+
+  protected set selectedSeriesLength(length: SeriesLength) {
+    this.registry.set(SERIES_LENGTH_KEY, length);
   }
 
   /** Перейти в раздел. «Арена»: идущая серия (даже до первого боя) — продолжить, иначе — выбор бойца. */
@@ -164,65 +99,18 @@ export abstract class BaseScene extends Phaser.Scene {
 
   /** Выбор бойца для арены: по умолчанию — последний выбранный. */
   protected openArenaPicker() {
-    const chars = store.state.characters;
-    if (!chars.length) {
-      const modal = new Modal(this, { title: 'Арена', width: 560, height: 300 });
-      const w = modal.card.innerW;
-      modal.card.content.add(text(this, w / 2, 40, 'Бойцов пока нет.\nПерсонаж собирается в «Чертежах» — после сборки он сразу готов к бою.', { size: 17, align: 'center', wrap: w }).setOrigin(0.5, 0));
-      modal.card.content.add(new Button(this, w / 2 - 120, 160, 'Закрыть', { variant: 'beige', width: 210, height: 52, onClick: () => modal.close() }));
-      modal.card.content.add(new Button(this, w / 2 + 120, 160, 'К чертежам', { width: 210, height: 52, onClick: () => this.go(SCENE.blueprints) }));
-      return;
-    }
-    let selected = chars.some((c) => c.uid === store.state.lastArenaCharacterId) ? store.state.lastArenaCharacterId! : chars[0].uid;
-    const perPage = 4;
-    const rows = Math.min(perPage, chars.length);
-    const modal = new Modal(this, { title: 'Выбор бойца', width: 600, height: 170 + rows * 76 + (chars.length > perPage ? 30 : 0) });
-    const body = modal.card.content;
-    const w = modal.card.innerW;
-    const list = this.add.container(0, 0);
-    body.add(list);
-    let page = Math.floor(chars.findIndex((c) => c.uid === selected) / perPage);
-    const draw = () => {
-      list.removeAll(true);
-      chars.slice(page * perPage, (page + 1) * perPage).forEach((c, k) => {
-        const bp = getBlueprint(c.blueprintId);
-        const y = k * 76;
-        const on = c.uid === selected;
-        list.add(panel(this, 0, y, w, 68, on ? 'light' : 'beige'));
-        if (on) list.add(this.add.graphics().lineStyle(3, 0x4a2a12, 1).strokeRoundedRect(1, y + 1, w - 2, 66, 8));
-        list.add(new VoxelView(this, 44, y + 34, { blocks: bp.blocks, width: 70, height: 56, maxBlockPx: 9, colorOf: (i) => skinColorOf(c.blueprintId, c.skinId, i) ?? STAT_COLOR[c.blockStats[i]], pattern: skinPatternOf(c.blueprintId, c.skinId) }));
-        list.add(text(this, 90, y + 10, c.name, { kind: 'display', size: 20 }));
-        const hands = c.equipment.filter((e) => e && hasItem(e.itemId) && getItem(e.itemId).kind === 'weapon').map((e) => getItem(e!.itemId).name);
-        list.add(text(this, 90, y + 40, `${bp.name} · ${hands.length ? hands.join(', ') : 'без оружия — кулаки'}`, { size: 13, color: COLOR.inkQuiet }));
-        list.add(this.add.zone(0, y, w, 68).setOrigin(0).setInteractive({ useHandCursor: true }).on('pointerup', () => {
-        if (isDragRelease(this)) return;
-          selected = c.uid;
-          draw();
-        }));
-      });
-    };
-    draw();
-    const by = rows * 76 + 8;
-    if (chars.length > perPage) {
-      const pager = new Pager(this, w / 2, by + 6, (p) => {
-        page = p;
-        pager.set(p, Math.ceil(chars.length / perPage));
-        draw();
-      });
-      pager.set(page, Math.ceil(chars.length / perPage));
-      body.add(pager);
-    }
-    const yb = by + (chars.length > perPage ? 54 : 34);
-    body.add(new Button(this, w / 2 - 130, yb, 'Отмена', { variant: 'beige', width: 230, height: 52, onClick: () => modal.close() }));
-    body.add(
-      new Button(this, w / 2 + 130, yb, 'К противнику', {
-        width: 230,
-        height: 52,
-        onClick: () => {
-          this.go(SCENE.opponent, { charUid: selected } satisfies OpponentSceneData);
-        },
-      }),
-    );
+    arenaFighterPicker(this, store.state.characters, store.state.lastArenaCharacterId,
+      (charUid) => this.go(SCENE.opponent, { charUid } satisfies OpponentSceneData),
+      () => this.go(SCENE.blueprints));
+  }
+
+  protected leavePvpRun() {
+    pvpExitDialog(this, async () => {
+      await store.request('endRun');
+      if (store.state.arenaRun?.mode === 'players') return false;
+      if (this.scene.isActive()) this.go(SCENE.menu);
+      return true;
+    });
   }
 
   /** Вызвать fn сейчас и при каждом изменении состояния; отписка — при выходе из сцены. */

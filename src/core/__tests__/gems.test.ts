@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BLUEPRINTS, START, getItem, maxStackOf } from '../../data/catalog';
 import { EFFECTS } from '../../data/catalog';
 import type { EquipmentItem, Stat } from '../../data/types';
-import { applyEffect, createBattle, step, type FighterInput } from '../battle';
+import { applyEffect, createBattle, damageBlock, step, type FighterInput } from '../battle';
 import { itemOf } from '../character';
 import { disassembleItem } from '../craft';
 import { enemyLoot } from '../arena';
@@ -56,29 +56,69 @@ describe('камни в ячейках оружия', () => {
 describe('эффекты камней: стата куба', () => {
   const stats: Stat[] = [...Array(13).fill('Strength'), ...Array(13).fill('Dexterity'), ...Array(12).fill('Stamina')];
   const me: FighterInput = { name: 'Я', blueprintId: 'bp-lobster', blockStats: stats, equipment: [null, null, null, null, null] };
-  it('яд: стата отравленного куба ×statMultiplier, после яда возвращается', () => {
+  it('яд снижает вклад куба в стату на 70% на три хода', () => {
     const b = createBattle(1, me, generateOpponent(1));
     const p = b.player;
     const str = p.stats.Strength;
     const k = p.blocks.findIndex((x) => x.stat === 'Strength');
     applyEffect(b, p, 'poison', k);
-    expect(p.stats.Strength).toBeCloseTo(str - (1 - EFFECTS.poison.statMultiplier!));
-    p.effects.find((e) => e.id === 'poison')!.remaining = 1;
-    step(b);
+    expect(p.stats.Strength).toBeCloseTo(str - 0.7);
+    expect(p.effects.find((e) => e.id === 'poison')?.remaining).toBe(3);
+    p.blocks[k].hp = p.blocks[k].maxHp = 3 * EFFECTS.poison.damagePerTick! + 1;
+    for (let turn = 0; turn < 3; turn++) {
+      b.next = 'player';
+      step(b, { side: 'player', slot: null });
+    }
     expect(p.effects.some((e) => e.id === 'poison')).toBe(false);
     expect(p.stats.Strength).toBeCloseTo(str);
   });
-  it('лёд: стата замёрзшего куба не учитывается; разбитый замёрзший куб теряет очко один раз', () => {
+  it('лёд сохраняет стату куба; разбитый замёрзший куб теряет одно очко', () => {
     const b = createBattle(1, me, generateOpponent(1));
     const p = b.player;
     const dex = p.stats.Dexterity;
     const k = p.blocks.findIndex((x) => x.stat === 'Dexterity');
     applyEffect(b, p, 'freeze', k);
-    expect(p.stats.Dexterity).toBeCloseTo(dex - 1);
-    p.blocks[k].hp = 1;
-    step(b);
+    expect(p.stats.Dexterity).toBeCloseTo(dex);
+    expect(p.blocks[k]).toMatchObject({ hp: 1, maxHp: 1 });
+    damageBlock(b, p, k, 1, 'attack');
+    const events = step(b);
     expect(p.blocks[k].alive).toBe(false);
     expect(p.stats.Dexterity).toBeCloseTo(dex - 1);
+    expect(events.some((e) => e.t === 'damage' && e.source === 'freeze')).toBe(false);
+  });
+  it.each([[60, 30], [20, 0]])('куб с %i прочности после оттаивания получает 30 урона', (before, after) => {
+    const b = createBattle(1, me, generateOpponent(1));
+    const p = b.player;
+    const cube = p.blocks[0];
+    const { maxHp } = cube;
+    cube.hp = before;
+    applyEffect(b, p, 'freeze', cube.index);
+    applyEffect(b, p, 'freeze', cube.index);
+    for (let remaining = 3; remaining > 0; remaining--) {
+      expect(p.effects.find((e) => e.id === 'freeze')?.remaining).toBe(remaining);
+      expect(cube).toMatchObject({ hp: 1, maxHp: 1 });
+      const events = step(b, { side: 'player', slot: null });
+      const damage = events.find((e) => e.t === 'damage' && e.source === 'freeze');
+      if (remaining === 1) expect(damage).toMatchObject({ block: cube.index, damage: 30 });
+      else expect(damage).toBeUndefined();
+    }
+    expect(cube).toMatchObject({ hp: after, maxHp, alive: after > 0 });
+  });
+  it('горение длится три хода и сохраняет лёд при наложении на замёрзший куб', () => {
+    const b = createBattle(1, me, generateOpponent(1));
+    const p = b.player;
+    const cube = p.blocks[0];
+    applyEffect(b, p, 'freeze', cube.index);
+    applyEffect(b, p, 'burn', cube.index);
+    expect(p.effects).toMatchObject([
+      { id: 'freeze', block: cube.index, remaining: 3 },
+      { id: 'burn', block: cube.index, remaining: 3 },
+    ]);
+    expect(cube).toMatchObject({ hp: 1, maxHp: 1 });
+    expect(step(b, { side: 'player', slot: null })).toContainEqual(
+      expect.objectContaining({ t: 'damage', source: 'burn', block: cube.index }),
+    );
+    expect(cube.alive).toBe(false);
   });
   it('удар разбил куб-цель — эффект переходит на соседний живой куб, а не пропадает', () => {
     const sword = { ...(getItem('rustySword') as EquipmentItem) };

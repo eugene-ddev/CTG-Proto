@@ -1,43 +1,37 @@
 import Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
-import { TEX } from './textures';
+import { Stepper } from './Stepper';
 import { text } from './text';
-import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
-import { Button } from './Button';
-import { woodCard } from './woodTextures';
+import { COLOR, usesWoodTheme } from './theme';
+import { uiIcon } from './UiIcon';
 
 /** Листалка «◄ 1 / 2 ►». Центр в (x, y). Скрывается, если страница одна. */
 export class Pager extends Phaser.GameObjects.Container {
-  private readonly label: Phaser.GameObjects.Text;
-  private readonly arrows?: readonly [Button, Button];
+  private readonly label?: Phaser.GameObjects.Text;
+  private readonly stepper?: Stepper;
   private page = 0;
   private total = 1;
 
   constructor(scene: Phaser.Scene, x: number, y: number, private readonly onChange: (page: number) => void) {
     super(scene, x, y);
-    const wood = usesWoodTheme(scene);
-    if (wood) {
-      this.arrows = [
-        new Button(scene, -56, 0, '‹', { variant: 'wood', width: 41, height: 38, size: 23, onClick: () => this.flip(-1) }),
-        new Button(scene, 56, 0, '›', { variant: 'wood', width: 41, height: 38, size: 23, onClick: () => this.flip(1) }),
-      ];
-      this.add([woodCard(scene, 154, 40).setPosition(-77, -20), ...this.arrows]);
+    if (usesWoodTheme(scene)) {
+      this.stepper = new Stepper(scene, 0, 0, 154, 40, (dir) => this.flip(dir), { kind: 'mono', size: 15, weight: 700 });
+      this.add(this.stepper);
     } else {
-      const prev = scene.add.image(-70, 0, TEX.arrowLeft).setScale(1.6).setInteractive({ useHandCursor: true }).on('pointerup', () => !isDragRelease(scene) && this.flip(-1));
-      const next = scene.add.image(70, 0, TEX.arrowRight).setScale(1.6).setInteractive({ useHandCursor: true }).on('pointerup', () => !isDragRelease(scene) && this.flip(1));
-      this.add([prev, next]);
+      const prev = uiIcon(scene, 'left', 'dark', 24).setX(-70).setInteractive({ useHandCursor: true }).on('pointerup', () => !isDragRelease(scene) && this.flip(-1));
+      const next = uiIcon(scene, 'right', 'dark', 24).setX(70).setInteractive({ useHandCursor: true }).on('pointerup', () => !isDragRelease(scene) && this.flip(1));
+      this.label = text(scene, 0, 0, '', { kind: 'mono', size: 15, color: COLOR.inkQuiet }).setOrigin(0.5);
+      this.add([prev, next, this.label]);
     }
-    this.label = text(scene, 0, 0, '', { kind: 'mono', size: 15, weight: wood ? 700 : undefined, color: wood ? WOOD_COLOR.ink : COLOR.inkQuiet }).setOrigin(0.5);
-    this.add(this.label);
     scene.add.existing(this);
   }
 
   set(page: number, total: number) {
     this.total = Math.max(1, total);
     this.page = Phaser.Math.Clamp(page, 0, this.total - 1);
-    this.label.setText(`${this.page + 1} / ${this.total}`);
-    this.arrows?.[0].setEnabled(this.page > 0);
-    this.arrows?.[1].setEnabled(this.page < this.total - 1);
+    const value = `${this.page + 1} / ${this.total}`;
+    this.label?.setText(value);
+    this.stepper?.setCaption(value).setArrowsEnabled(this.page > 0, this.page < this.total - 1);
     this.setVisible(this.total > 1);
     return this;
   }

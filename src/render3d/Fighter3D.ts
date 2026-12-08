@@ -1,25 +1,29 @@
 // Боец в 3D-бою: модель из кубов, оружие в слотах, клипы ударов, отдача, уворот, рассыпание.
 // Внутри группы unity координаты — как в чертежах (Unity: X вправо, Y вверх, Z вперёд); зеркало по Z переводит их в three.js.
 import {
-  BackSide, BufferGeometry, Color, Group, LineBasicMaterial, LineSegments, Matrix4, Mesh,
-  MeshBasicMaterial, MeshStandardMaterial, Quaternion, SphereGeometry, Vector3,
+  BackSide, BufferGeometry, Color, DoubleSide, Group, InstancedMesh, LinearSRGBColorSpace, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Quaternion, ShaderMaterial, SphereGeometry, Vector3,
 } from 'three';
-import type { BlockGeometry, CharacterBlueprintSlot, ItemModel } from '../data/types';
-import { IDLE_KEYS, IDLE_PERIOD_MS, SLOT_SCALE, samplePose } from '../render/anim';
+import type { ArtifactEffect, BlockGeometry, CharacterBlueprintSlot, EffectId, ItemModel, Vec3 } from '../data/types';
+import { ARTIFACT_BLOCK_GLOW, ARTIFACT_GLOW, EFFECT_TINT, IDLE_KEYS, IDLE_PERIOD_MS, REFLECTION_SWEEP_MS, SLOT_SCALE, battleArtifactScale, samplePose, type ArtifactBlockGlow } from '../render/anim';
 import { eulerMatrix, quatMatrix, type Mat3 } from '../render/iso';
+import { isWeaponSteel } from '../render/weaponElements';
+import { statusElementBands, type StatusBand } from '../render/elementalContours';
 import { skinColorOf } from '../data/skins';
 import type { Arena3D } from './Arena3D';
+import { ARTIFACT_SHELL_LIFT, artifactShellGeometries } from './artifactShell';
 import { BLOCK_EDGES, blockGeometry, blockMaterial, unityColor } from './blocks';
 import { CLIPS, sampleBody, sampleWeapon, weaponStyleOf, type BodyPose, type Clip, type WeaponStyle } from './clips';
 import { Trail } from './fx';
+import { disposeElementContour, type ElementContourMesh } from './elementContour';
+import { WeaponFx, emitElementMotes, emitPoisonDrip, type PoisonEmitter } from './weaponFx';
 
 const NEUTRAL = 0xc2b8a3;
 const DEG = Math.PI / 180;
+const UP = new Vector3(0, 1, 0);
 /** Тело длинное — полный разворот из клипа выглядел бы заносом; берём долю. */
 const YAW_SCALE = 0.5;
 const hex = (color?: string) => (color ? parseInt(color.slice(1), 16) : NEUTRAL);
-/** Цвета стихий: горение, яд, лёд, щит. */
-export const EFFECT_TINT: Record<string, number> = { burn: 0xff7a1a, poison: 0x62f03c, freeze: 0x7fd4ff, shield: 0x7fb8ff };
 const ICE = new Color(0xbfe9ff);
 
 // контуры — по габариту блока (без шипа): у целых кубов еле заметные (рёбра и пазы уже в карте нормалей),
@@ -28,11 +32,76 @@ const CUBE_EDGES = BLOCK_EDGES.cube;
 const WEDGE_EDGES = BLOCK_EDGES.wedge;
 const EDGE_MAT = new LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.16 });
 const GHOST_EDGE_MAT = new LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.1, depthWrite: false });
+const HIT_FILL_ALPHA = 0.68;
+const HIT_OUTLINE_ALPHA = 0.94;
 
 export const setFromMat3 = (out: Matrix4, m: Mat3, k: number, t: [number, number, number]) =>
   out.set(m[0][0] * k, m[0][1] * k, m[0][2] * k, t[0], m[1][0] * k, m[1][1] * k, m[1][2] * k, t[1], m[2][0] * k, m[2][1] * k, m[2][2] * k, t[2], 0, 0, 0, 1);
 
 type BlockMesh = Mesh<BufferGeometry, MeshStandardMaterial>;
+
+interface BlockStatus extends PoisonEmitter {
+  effects: Set<EffectId>;
+  ice?: InstancedMesh;
+}
+
+function artifactBlockGlowMaterial(kind: ArtifactBlockGlow) {
+  const { edge, highlight } = ARTIFACT_BLOCK_GLOW[kind];
+  return new ShaderMaterial({
+    transparent: true, depthWrite: false,
+    defines: {
+      SHIELD_RIPPLE: kind === 'reflect' ? 0 : 1,
+      REFLECTION_BANDS: kind === 'shield' ? 0 : 1,
+    },
+    uniforms: {
+      time: { value: 0 },
+      baseColor: { value: new Color().setHex(kind === 'reflect' ? edge : 0x2eadff, LinearSRGBColorSpace) },
+      edgeColor: { value: new Color().setHex(kind === 'reflect' ? highlight : ARTIFACT_BLOCK_GLOW.shield.highlight, LinearSRGBColorSpace) },
+      reflectionColor: { value: new Color().setHex(highlight, LinearSRGBColorSpace) },
+    },
+    vertexShader: `
+      varying vec3 cell;
+      varying vec3 facing;
+      varying vec3 viewDir;
+      void main() {
+        cell = position - vec3(0.0, ${ARTIFACT_SHELL_LIFT}, 0.0);
+        vec4 eye = modelViewMatrix * vec4(position, 1.0);
+        facing = normalize(normalMatrix * normal);
+        viewDir = -eye.xyz;
+        gl_Position = projectionMatrix * eye;
+      }
+    `,
+    fragmentShader: `
+      uniform float time;
+      uniform vec3 baseColor;
+      uniform vec3 edgeColor;
+      uniform vec3 reflectionColor;
+      varying vec3 cell;
+      varying vec3 facing;
+      varying vec3 viewDir;
+      void main() {
+        float ripple = 0.0;
+        #if SHIELD_RIPPLE
+          float wave = length(cell - vec3(-0.25, 0.48, 0.17)) * 18.0;
+          ripple = pow(0.5 + 0.5 * sin(wave - time * 7.0), 5.0);
+        #endif
+        float glint = 0.0;
+        #if REFLECTION_BANDS
+          float diagonal = dot(cell, vec3(0.80, 0.60, -0.75));
+          float sweep = mix(-1.35, 1.35, fract(time / ${REFLECTION_SWEEP_MS / 1000}));
+          float distanceToBand = abs(abs(diagonal) - abs(sweep));
+          glint = 1.0 - smoothstep(0.035, 0.14, distanceToBand);
+        #endif
+        float rim = pow(1.0 - clamp(dot(normalize(facing), normalize(viewDir)), 0.0, 1.0), 2.0);
+        vec3 p = abs(cell);
+        float edge = smoothstep(0.48, 0.56, max(min(p.x,p.y), max(min(p.y,p.z),min(p.z,p.x))));
+        vec3 color = mix(baseColor, edgeColor, ripple * 0.62 + edge * 0.3);
+        color = mix(color, reflectionColor, glint * 0.85);
+        gl_FragColor = vec4(color, 0.13 + max(ripple * 0.24, glint * 0.38) + rim * 0.1 + edge * 0.38);
+      }
+    `,
+  });
+}
 
 /** Блок — меш и материал из Unity-клиента (render3d/blocks.ts). */
 function blockMesh(b: BlockGeometry, color: number, pattern?: 'spots'): BlockMesh {
@@ -49,8 +118,8 @@ function blockMesh(b: BlockGeometry, color: number, pattern?: 'spots'): BlockMes
 }
 
 /** Цвет стихии удара: первый эффект оружия с известным цветом. */
-function gemTint(effects?: readonly string[]): number | undefined {
-  const id = effects?.find((e) => EFFECT_TINT[e] !== undefined && e !== 'shield');
+function gemTint(effects?: readonly EffectId[]): number | undefined {
+  const id = effects?.find((e) => e !== 'shield');
   return id ? EFFECT_TINT[id] : undefined;
 }
 
@@ -65,7 +134,7 @@ export interface Fighter3DOpts {
   colorOf: (index: number) => number;
   alive: (index: number) => boolean;
   /** Эффекты удара по слотам (камни в оружии): оружие светится и искрит цветом стихии. */
-  slotEffects?: Array<readonly string[] | undefined>;
+  slotEffects?: Array<readonly EffectId[] | undefined>;
 }
 
 /** Что известно об ударе заранее — чтобы прицелиться в куб и вовремя увернуться. */
@@ -77,7 +146,7 @@ export interface AttackCtx {
   outcome?: 'hit' | 'evade' | 'shield';
   crit?: boolean;
   /** Эффекты удара (камни в оружии) — красят шлейф и искры. */
-  effects?: readonly string[];
+  effects?: readonly EffectId[];
 }
 
 interface Action {
@@ -87,6 +156,7 @@ interface Action {
   style?: WeaponStyle;
   start: number;
   dur: number;
+  color?: number;
   hit?: () => void;
   ctx?: AttackCtx;
   /** Удар начат, когда боец уже стоял у цели (вторая рука, серия кинжала): тело не возвращается между ударами. */
@@ -105,9 +175,11 @@ interface SlotRig {
   tip: Vector3;
   base: Vector3;
   trail?: Trail;
-  /** Цвет стихии оружия (камень) и клинок — блоки, которые светятся. */
+  /** Светящиеся блоки клинка с камнем или артефакта. */
   tint?: number;
-  blade: Array<BlockMesh>;
+  glowBlocks: BlockMesh[];
+  blocks: BlockMesh[];
+  effects?: WeaponFx;
 }
 
 const tmpQ = new Quaternion(), restQ = new Quaternion();
@@ -121,10 +193,24 @@ export class Fighter3D {
   private readonly body = new Group();
   private readonly unity = new Group();
   private readonly meshes: Array<BlockMesh> = [];
+  private readonly profiles: Float32Array[] = [];
+  private readonly contactShadow: Mesh<PlaneGeometry, MeshBasicMaterial>;
   private readonly solid: boolean[];
   private readonly flashes = new Map<number, { left: number; total: number }>();
+  private readonly hitCells: Array<{
+    fill: Mesh<BufferGeometry, MeshBasicMaterial>;
+    outline: LineSegments<BufferGeometry, LineBasicMaterial>;
+  }> = [];
+  private hitPatternStart = 0;
+  private hitPatternDuration = 0;
   private readonly rigs = new Map<number, SlotRig>();
   private readonly actions = new Map<number, Action>();
+  private readonly activeArtifacts = new Map<number, ArtifactEffect['kind']>();
+  private weaponBoosted = false;
+  private artifactBlockGlows?: {
+    materials: Map<ArtifactBlockGlow, ShaderMaterial>;
+    shells: Map<number, Mesh<BufferGeometry, ShaderMaterial>>;
+  };
   private readonly home = new Vector3();
   /** Центр модели (Unity) и её габариты. */
   private readonly centre: Vector3;
@@ -140,12 +226,13 @@ export class Fighter3D {
   private evade?: { start: number; dur: number; landed: boolean };
   private crumbled = false;
   /** Эффекты на кубах (горение, яд, лёд) и таймеры их частиц. */
-  private readonly statuses = new Map<number, Set<string>>();
+  private readonly statuses = new Map<number, BlockStatus>();
+  private statusContours = new Map<string, StatusBand & { mesh: ElementContourMesh }>();
+  private statusContoursDirty = false;
   private readonly baseColors: Color[] = [];
   private statusClock = 0;
   private glowClock = 0;
   private shield?: Mesh<SphereGeometry, MeshBasicMaterial>;
-  private readonly phase = Math.random() * 10;
   private readonly t0: number;
 
   constructor(private readonly arena: Arena3D, private readonly opts: Fighter3DOpts) {
@@ -161,11 +248,27 @@ export class Fighter3D {
     this.body.rotation.order = 'YXZ';
     this.body.add(this.unity);
     this.root.add(this.body);
+    this.contactShadow = new Mesh(new PlaneGeometry(2, 2), new MeshBasicMaterial({
+      map: arena.fx.softMask, color: 0x180e09, transparent: true, depthWrite: false, opacity: 0.58,
+    }));
+    this.contactShadow.rotation.x = -Math.PI / 2;
+    this.contactShadow.scale.set(this.halfWidth + 0.6, this.halfLength + 0.6, 1);
+    this.contactShadow.position.y = 0.004;
+    this.root.add(this.contactShadow);
 
     this.solid = opts.blocks.map((_, i) => opts.alive(i));
     opts.blocks.forEach((b, i) => {
       const mesh = blockMesh(b, skinColorOf(opts.blueprintId, opts.skinId, i) ?? opts.colorOf(i), opts.pattern);
       this.meshes.push(mesh);
+      // Для контакта с полом достаточно координат Y и Z вершин в системе корпуса.
+      const points = mesh.geometry.getAttribute('position');
+      const profile = new Float32Array(points.count * 2);
+      for (let j = 0; j < points.count; j++) {
+        v1.fromBufferAttribute(points, j).applyMatrix4(mesh.matrix);
+        profile[2 * j] = v1.y - this.centre.y;
+        profile[2 * j + 1] = this.centre.z - v1.z;
+      }
+      this.profiles.push(profile);
       this.baseColors.push(mesh.material.color.clone());
       this.unity.add(mesh);
       if (!this.solid[i]) this.applyLook(i);
@@ -181,24 +284,28 @@ export class Fighter3D {
       const pose = new Group();
       const inner = new Group();
       inner.scale.setScalar(model.scale);
-      const tint = slot.type === 'Hand' ? gemTint(opts.slotEffects?.[k]) : undefined;
-      const blade: SlotRig['blade'] = [];
+      const slotEffects = slot.type === 'Hand' ? opts.slotEffects?.[k] : undefined;
+      const tint = gemTint(slotEffects?.filter((effect) => effect !== 'burn'));
+      const glowBlocks: BlockMesh[] = [];
+      const blocks: BlockMesh[] = [];
       const top = Math.max(...model.blocks.map((b) => b.pos[1])) + 0.5;
       const bottom = Math.min(...model.blocks.map((b) => b.pos[1])) - 0.5;
       for (const b of model.blocks) {
         const mesh = blockMesh(b, hex(b.color));
+        blocks.push(mesh);
         inner.add(mesh);
-        // клинок — верхняя часть оружия: она и светится стихией
-        if (tint !== undefined && b.pos[1] >= bottom + (top - bottom) * 0.4) {
+        if (slot.type === 'Artifact') glowBlocks.push(mesh);
+        else if (tint !== undefined && isWeaponSteel(b)) {
           mesh.material.emissive.set(tint);
-          blade.push(mesh);
+          glowBlocks.push(mesh);
         }
       }
+      const effects = slotEffects?.some((effect) => effect !== 'shield') ? new WeaponFx(arena.fx, inner, model.blocks, blocks, slotEffects, this.t0) : undefined;
       pose.add(inner);
       holder.add(pose);
       this.unity.add(holder);
       this.rigs.set(k, {
-        slot, holder, pose, model, tint, blade,
+        slot, holder, pose, model, tint, glowBlocks, blocks, effects,
         tip: new Vector3(0, top * model.scale, 0),
         base: new Vector3(0, (bottom + (top - bottom) * 0.58) * model.scale, 0),
       });
@@ -212,6 +319,7 @@ export class Fighter3D {
     this.home.set(x, 0, 0);
     this.root.position.copy(this.home);
     this.root.rotation.y = (-facing * Math.PI) / 2;
+    this.setBodyPose(0, 0, 0, 0, 0);
     this.root.updateMatrixWorld(true);
   }
 
@@ -222,12 +330,25 @@ export class Fighter3D {
 
   /** Экранная X центра бойца (для подписей над ним). */
   get x(): number {
-    return this.arena.project(v1.copy(this.home).setY(1)).x;
+    return this.screenCentre().x;
+  }
+
+  screenCentre(): { x: number; y: number } {
+    return this.arena.project(v1.copy(this.home).setY(1));
   }
 
   /** Центр куба на экране — для чисел урона и надписей. */
   blockWorldPos(index: number): { x: number; y: number } {
     return this.arena.project(this.blockPoint(index, v1));
+  }
+
+  projectBodyPoint(point: Vec3): { x: number; y: number } {
+    return this.arena.project(this.unity.localToWorld(v1.set(...point)));
+  }
+
+  slotWorldPos(index: number): { x: number; y: number } | null {
+    const rig = this.rigs.get(index);
+    return rig?.holder.visible ? this.arena.project(rig.pose.localToWorld(v1.copy(rig.base))) : null;
   }
 
   /** Центр куба в мире. */
@@ -291,8 +412,8 @@ export class Fighter3D {
     const keepPos = this.body.position.clone(), keepRot = this.body.rotation.clone(), keepRoot = this.root.position.clone();
     const hitBody = sampleBody(clip, clip.hit, bodyPose);
     this.root.position.copy(this.home);
-    this.body.position.set(0, hitBody.hop, 0);
-    this.applyBodyRotation(hitBody.yaw, hitBody.pitch, rig?.slot.isLeftHand ?? false, 0);
+    const sign = rig?.slot.isLeftHand ? -1 : 1;
+    this.setBodyPose(0, 0, hitBody.hop, -hitBody.yaw * YAW_SCALE * DEG * sign, -hitBody.pitch * 0.6 * DEG);
     if (rig) {
       this.idlePose(a.slot, rig);
       sampleWeapon(clip, clip.hit, restQ, restP, tmpQ, tmpP);
@@ -327,17 +448,83 @@ export class Fighter3D {
   }
 
   /** Срабатывание артефакта: подпрыгивает, увеличивается, вспышка и кольца. */
-  playArtifact(slot: number, dur: number) {
-    this.actions.set(slot, { kind: 'artifact', slot, start: this.arena.now, dur, chained: false, reach: new Vector3(), aimY: 0 });
+  playArtifact(slot: number, dur: number, color: number) {
+    this.actions.set(slot, { kind: 'artifact', slot, start: this.arena.now, dur, color, chained: false, reach: new Vector3(), aimY: 0 });
     const rig = this.rigs.get(slot);
     if (rig) {
       this.root.updateMatrixWorld(true);
-      const at = rig.holder.localToWorld(new Vector3(0, 1.5, 0));
-      this.arena.fx.flash(at, 0x7fb8ff, 5, 0.3, 50);
-      this.arena.fx.ring(at, 0x7fb8ff, 0.4, 3.2, 0.45, new Vector3(0, 0.25, 1));
-      this.arena.fx.sparksAt(at, 0x9fd0ff, 18, { speed: 9, grav: -0.15, life: [0.3, 0.7] });
+      const at = rig.pose.localToWorld(rig.base.clone());
+      this.arena.fx.flash(at, color, 3.2, 0.26, 40);
+      this.arena.fx.ring(at, color, 0.4, 2.9, 0.45, new Vector3(0, 0.25, 1));
+      this.arena.fx.sparksAt(at, color, 18, { speed: 9, grav: -0.15, life: [0.3, 0.7] });
     }
     return this;
+  }
+
+  setArtifactActive(slot: number, kind: ArtifactEffect['kind'] | null) {
+    if (kind) this.activeArtifacts.set(slot, kind);
+    else {
+      this.activeArtifacts.delete(slot);
+      if (this.actions.get(slot)?.kind === 'artifact') this.actions.delete(slot);
+    }
+    const rig = this.rigs.get(slot);
+    for (const mesh of rig?.glowBlocks ?? []) {
+      mesh.material.emissive.set(kind ? ARTIFACT_GLOW[kind] : 0x000000);
+      mesh.material.emissiveIntensity = kind ? 0.55 : 0;
+    }
+  }
+
+  setWeaponBoosted(active: boolean) {
+    if (active === this.weaponBoosted) return;
+    this.weaponBoosted = active;
+    for (const rig of this.rigs.values()) {
+      if (rig.slot.type !== 'Hand') continue;
+      for (const mesh of rig.blocks) {
+        mesh.material.emissive.set(active ? ARTIFACT_GLOW.damageBoost : 0x000000);
+        mesh.material.emissiveIntensity = active ? 0.85 : 0;
+      }
+      if (!active && rig.tint !== undefined) {
+        for (const mesh of rig.glowBlocks) {
+          mesh.material.emissive.set(rig.tint);
+          mesh.material.emissiveIntensity = 0.5;
+        }
+      }
+    }
+  }
+
+  setArtifactBlockGlows(blocks: ReadonlyMap<number, ArtifactBlockGlow>) {
+    const active = [...blocks].filter(([index]) => this.solid[index]);
+    if (!this.artifactBlockGlows && !active.length) return;
+    const glow = this.artifactBlockGlows ??= { materials: new Map(), shells: new Map() };
+    const changed = active.length !== glow.shells.size || active.some(([index]) => !glow.shells.has(index));
+    const geometries = changed ? artifactShellGeometries(this.opts.blocks, new Map(active.map(([index]) => [index, this.meshes[index].matrix]))) : undefined;
+    for (const [index, shell] of glow.shells) {
+      if (blocks.has(index) && this.solid[index]) continue;
+      shell.removeFromParent();
+      shell.geometry.dispose();
+      glow.shells.delete(index);
+    }
+    for (const [index, kind] of active) {
+      let material = glow.materials.get(kind);
+      if (!material) {
+        material = artifactBlockGlowMaterial(kind);
+        glow.materials.set(kind, material);
+      }
+      const existing = glow.shells.get(index);
+      const geometry = geometries?.get(index);
+      if (existing) {
+        existing.material = material;
+        if (geometry) {
+          existing.geometry.dispose();
+          existing.geometry = geometry;
+        }
+        continue;
+      }
+      const shell = new Mesh(geometry!, material);
+      shell.renderOrder = 5;
+      this.meshes[index].add(shell);
+      glow.shells.set(index, shell);
+    }
   }
 
   /** Вспышка куба цветом (попадание, тик эффекта). */
@@ -349,18 +536,52 @@ export class Fighter3D {
     return this;
   }
 
+  /** След удара остаётся на модели, даже если куб разбился в этот кадр. */
+  showHitPattern(cells: ReadonlyMap<number, number>, duration: number) {
+    this.clearHitPattern();
+    this.hitPatternStart = this.arena.now;
+    this.hitPatternDuration = duration;
+    for (const [index, color] of cells) {
+      const mesh = this.meshes[index];
+      const fill = new Mesh(mesh.geometry, new MeshBasicMaterial({
+        color, transparent: true, opacity: HIT_FILL_ALPHA, depthWrite: false, toneMapped: false,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      }));
+      const edges = this.opts.blocks[index].shape === 'cube' ? CUBE_EDGES : WEDGE_EDGES;
+      // Контур показывает также кубы в глубине корпуса, пробитые ударом.
+      const outline = new LineSegments(edges, new LineBasicMaterial({
+        color, transparent: true, opacity: HIT_OUTLINE_ALPHA, depthTest: false, depthWrite: false, toneMapped: false,
+        side: DoubleSide, forceSinglePass: true,
+      }));
+      fill.renderOrder = 6;
+      outline.renderOrder = 7;
+      mesh.add(fill, outline);
+      this.hitCells.push({ fill, outline });
+    }
+  }
+
+  private clearHitPattern() {
+    for (const { fill, outline } of this.hitCells) {
+      fill.removeFromParent();
+      outline.removeFromParent();
+      fill.material.dispose();
+      outline.material.dispose();
+    }
+    this.hitCells.length = 0;
+  }
+
   /** Какие кубы целы: разбитые отлетают осколками и остаются полупрозрачным контуром. */
   setLookOf(fn: (index: number) => string) {
     this.meshes.forEach((_, i) => {
       const alive = fn(i) === 'solid';
       if (alive === this.solid[i]) return;
       this.solid[i] = alive;
+      this.statusContoursDirty ||= this.statuses.size > 0;
+      const shell = this.artifactBlockGlows?.shells.get(i);
+      if (shell) shell.visible = alive;
       this.applyLook(i);
       if (!alive && !this.crumbled) this.breakFx(i);
-      if (!alive && this.statuses.delete(i)) {
-        this.meshes[i].material.color.copy(this.baseColors[i]);
-        this.meshes[i].material.emissiveIntensity = 0;
-      }
+      if (!alive) this.clearStatus(i);
     });
     return this;
   }
@@ -442,7 +663,8 @@ export class Fighter3D {
     }
     if (hit?.tint !== undefined) {
       // стихия камня: свои искры и кольцо поверх обычных
-      fx.sparksAt(at, hit.tint, 18, { speed: 15, cone: 1, life: [0.3, 0.7], grav: hit.tint === EFFECT_TINT.burn ? -0.2 : 0.3 });
+      if (hit.tint === EFFECT_TINT.poison) fx.poisonMotes(at, 10);
+      else fx.sparksAt(at, hit.tint, 18, { speed: 15, cone: 1, life: [0.3, 0.7], grav: hit.tint === EFFECT_TINT.burn ? -0.2 : 0.3 });
       fx.ring(at, hit.tint, 0.3, 2.6, 0.3, back, 0.8);
       fx.flash(at, hit.tint, 3.2, 0.22);
     }
@@ -458,50 +680,99 @@ export class Fighter3D {
     this.tiltVel += (40 + 110 * weight) * DEG;
   }
 
-  /** Куб получил урон: вспышка и мелкие осколки его цвета; горение и яд — свои искры. */
+  /** Куб получил урон: мелкие осколки его цвета или вспышка стихии. */
   damaged(block: number, source: string, spread: boolean) {
     const at = this.blockPoint(block);
     const color = unityColor(this.opts.colorOf(block));
     const fx = this.arena.fx;
     if (source === 'burn') {
-      this.flashBlock(block, 0xff8a2a, 260);
-      fx.sparksAt(at, 0xff8a1f, 12, { dir: new Vector3(0, 1, 0), speed: 7, cone: 0.6, grav: -0.25, life: [0.35, 0.8] });
-      fx.flash(at, 0xff7a1a, 2.2, 0.25);
+      this.updateStatusContours();
+      const compact = this.statusContours.get(`burn:${block}`)?.band.compact;
+      this.flashBlock(block, 0xff8a2a, compact ? 160 : 260);
+      fx.sparksAt(at, 0xff8a1f, compact ? 4 : 12, {
+        dir: UP, speed: compact ? 4.5 : 7, cone: 0.6, grav: -0.25, life: compact ? [0.28, 0.56] : [0.35, 0.8],
+      });
+      fx.flash(at, 0xff7a1a, compact ? 1.25 : 2.2, 0.25);
     } else if (source === 'poison') {
       this.flashBlock(block, 0x8af06a, 260);
-      fx.sparksAt(at, 0x7dff4f, 10, { dir: new Vector3(0, 1, 0), speed: 5, cone: 0.8, grav: -0.1, life: [0.4, 0.9] });
+      fx.poisonMotes(at, 9);
+    } else if (source === 'reflect') {
+      this.flashBlock(block, ARTIFACT_GLOW.reflect, 230);
+      fx.sparksAt(at, ARTIFACT_GLOW.reflect, 13, { speed: 9, grav: -0.2, life: [0.2, 0.5] });
     } else {
-      this.flashBlock(block, 0xffffff, spread ? 140 : 200);
       const dir = this.arena.lastHit?.dir;
       fx.debris(at, color, spread ? 4 : 8, { dir: dir?.clone().multiplyScalar(-0.35), speed: spread ? 4 : 6, size: [0.08, 0.2], life: [0.5, 0.9] });
     }
   }
 
   /** Эффект на кубе появился / прошёл (block null — на всём бойце: щит). */
-  setEffect(block: number | null, effect: string, on: boolean) {
+  setEffect(block: number | null, effect: EffectId, on: boolean) {
     if (block === null) {
       if (effect === 'shield') this.setShield(on);
       return;
     }
     const mesh = this.meshes[block];
     if (!mesh) return;
-    let set = this.statuses.get(block);
+    let status = this.statuses.get(block);
     if (on) {
-      if (!set) this.statuses.set(block, (set = new Set()));
-      if (!set.has(effect)) {
-        const at = this.blockPoint(block);
-        this.arena.fx.flash(at, EFFECT_TINT[effect] ?? 0xffffff, 2.6, 0.25);
-        this.arena.fx.ring(at, EFFECT_TINT[effect] ?? 0xffffff, 0.3, 1.6, 0.3, new Vector3(0, 1, 0.4), 0.7);
+      if (!this.solid[block] || status?.effects.has(effect)) return;
+      if (!status) this.statuses.set(block, (status = { effects: new Set(), nextDrip: 0, dripEdge: block }));
+      status.effects.add(effect);
+      this.statusContoursDirty = true;
+      if (effect === 'freeze') status.ice = this.arena.fx.elemental.ice(mesh, block);
+      if (effect === 'poison') status.nextDrip = this.arena.now + 60 + (block * 139) % 460;
+      const at = this.blockPoint(block);
+      this.arena.fx.flash(at, EFFECT_TINT[effect], 2.6, 0.25);
+      this.arena.fx.ring(at, EFFECT_TINT[effect], 0.3, 1.6, 0.3, new Vector3(0, 1, 0.4), 0.7);
+    } else if (status?.effects.delete(effect)) {
+      this.statusContoursDirty = true;
+      if (effect === 'freeze') {
+        status.ice?.removeFromParent();
+        status.ice?.dispose();
+        status.ice = undefined;
       }
-      set.add(effect);
-    } else if (set) {
-      set.delete(effect);
-      if (!set.size) {
-        this.statuses.delete(block);
-        mesh.material.color.copy(this.baseColors[block]);
-        if (!this.flashes.has(block)) mesh.material.emissiveIntensity = 0;
-      }
+      if (!status.effects.size) this.clearStatus(block);
     }
+  }
+
+  private clearStatus(block: number) {
+    const status = this.statuses.get(block);
+    if (!status) return;
+    status.ice?.removeFromParent();
+    status.ice?.dispose();
+    this.statuses.delete(block);
+    this.statusContoursDirty = true;
+    const material = this.meshes[block].material;
+    material.color.copy(this.baseColors[block]);
+    if (!this.flashes.has(block)) material.emissiveIntensity = 0;
+  }
+
+  private updateStatusContours() {
+    if (!this.statusContoursDirty) return;
+    this.statusContoursDirty = false;
+    const previous = this.statusContours;
+    this.statusContours = new Map();
+    for (const group of statusElementBands(this.opts.blocks, (index) => this.statuses.get(index)?.effects)) {
+      const { band, indices } = group;
+      const key = `${band.effect}:${indices.join(',')}`;
+      const existing = previous.get(key);
+      previous.delete(key);
+      if (existing) {
+        this.statusContours.set(key, existing);
+        continue;
+      }
+      const mesh = this.arena.fx.elemental.contour(band, indices[0] * 0.83);
+      this.unity.add(mesh);
+      // Контур добавляется после общего обновления матриц бойца.
+      mesh.updateMatrixWorld();
+      this.statusContours.set(key, { ...group, mesh });
+    }
+    for (const { mesh } of previous.values()) disposeElementContour(mesh);
+  }
+
+  private clearStatusContours() {
+    for (const { mesh } of this.statusContours.values()) disposeElementContour(mesh);
+    this.statusContours.clear();
   }
 
   private setShield(on: boolean) {
@@ -520,54 +791,50 @@ export class Fighter3D {
     }
   }
 
-  /** Оружие с камнем: клинок светится цветом стихии, по нему бегут язычки и искры. */
+  /** Пульсация усиленного оружия и частицы оружия с камнем. */
   private updateWeaponGlow(dt: number) {
     this.glowClock += dt;
     const emit = this.glowClock >= 0.07 && !this.crumbled;
     if (emit) this.glowClock = 0;
     const pulse = 0.5 + 0.5 * Math.sin(this.arena.now / 170);
     for (const rig of this.rigs.values()) {
-      if (rig.tint === undefined || !rig.holder.visible) continue;
-      for (const mesh of rig.blade) mesh.material.emissiveIntensity = 0.35 + 0.3 * pulse;
-      if (!emit) continue;
-      const at = rig.pose.localToWorld(v1.copy(rig.base).lerp(rig.tip, Math.random()));
-      const burn = rig.tint === EFFECT_TINT.burn;
-      this.arena.fx.flame(at, burn && Math.random() < 0.5 ? 0xffb347 : rig.tint, 1, burn ? 0.9 : 0.7, burn ? 2.6 : rig.tint === EFFECT_TINT.freeze ? 0.5 : 1.2);
-      if (Math.random() < 0.3) this.arena.fx.sparksAt(at, rig.tint, 1, { speed: 3, cone: 1, grav: burn ? -0.2 : 0.2, life: [0.25, 0.6], len: 0.5 });
+      if (rig.slot.type !== 'Hand' || !rig.holder.visible) continue;
+      if (this.weaponBoosted) {
+        for (const mesh of rig.blocks) mesh.material.emissiveIntensity = 0.65 + 0.4 * pulse;
+      } else if (rig.tint !== undefined) {
+        for (const mesh of rig.glowBlocks) mesh.material.emissiveIntensity = 0.35 + 0.3 * pulse;
+      }
+      if (emit) rig.effects?.emit(this.arena.now);
     }
   }
 
   /** Кадр эффектов на кубах: свечение и частицы стихии. */
   private updateStatuses(dt: number) {
     if (this.shield) this.shield.material.opacity = 0.13 + 0.06 * Math.sin(this.arena.now / 260);
-    if (!this.statuses.size || this.crumbled) return;
+    if (this.crumbled) return;
+    this.updateStatusContours();
+    if (!this.statuses.size) return;
     this.statusClock += dt;
     const emit = this.statusClock >= 0.09;
     if (emit) this.statusClock = 0;
     const pulse = 0.5 + 0.5 * Math.sin(this.arena.now / 140);
-    for (const [index, set] of this.statuses) {
+    for (const [index, status] of this.statuses) {
       const mesh = this.meshes[index];
-      if (!this.solid[index]) continue;
-      const frozen = set.has('freeze'), burning = set.has('burn'), poisoned = set.has('poison');
+      const frozen = status.effects.has('freeze'), poisoned = status.effects.has('poison');
       mesh.material.color.copy(this.baseColors[index]);
       if (frozen) mesh.material.color.lerp(ICE, 0.7);
       if (!this.flashes.has(index)) {
-        mesh.material.emissive.set(burning ? EFFECT_TINT.burn : poisoned ? EFFECT_TINT.poison : EFFECT_TINT.freeze);
-        mesh.material.emissiveIntensity = burning ? 0.45 + 0.35 * pulse : poisoned ? 0.25 + 0.2 * pulse : 0.18;
+        mesh.material.emissive.set(poisoned ? EFFECT_TINT.poison : EFFECT_TINT.freeze);
+        mesh.material.emissiveIntensity = poisoned ? 0.25 + 0.2 * pulse : frozen ? 0.18 : 0;
       }
-      if (!emit) continue;
-      const at = this.blockPoint(index, v1);
-      const up = v2.set(0, 1, 0);
-      if (burning) {
-        // куб горит: языки пламени над ним, искры и дым
-        this.arena.fx.flame(v3.copy(at).setY(at.y + 0.45), Math.random() < 0.5 ? 0xffb347 : EFFECT_TINT.burn, 2, 1.25, 3.4);
-        this.arena.fx.sparksAt(v3.copy(at).setY(at.y + 0.5), 0xffd27a, 1, { dir: up, speed: 6, cone: 0.5, grav: -0.3, life: [0.3, 0.7], len: 0.7 });
-        if (Math.random() < 0.25) this.arena.fx.dust(at, 1, { speed: 0.6, size: 0.5, color: 0x3a3632 });
+      if (poisoned && this.arena.now >= status.nextDrip) {
+        const at = v1.setFromMatrixPosition(mesh.matrixWorld);
+        emitPoisonDrip(this.arena.fx, at, status, this.opts.blocks[index].scale ?? 1, this.arena.now);
       }
-      if (poisoned && Math.random() < 0.5) this.arena.fx.flame(v3.copy(at).setY(at.y + 0.4), EFFECT_TINT.poison, 1, 0.9, 1.4);
-      if (poisoned && Math.random() < 0.6) this.arena.fx.sparksAt(v3.copy(at).setY(at.y + 0.5), EFFECT_TINT.poison, 1, { dir: up, speed: 2.2, cone: 0.9, grav: -0.08, life: [0.5, 1], len: 0.5 });
-      if (frozen && Math.random() < 0.35) this.arena.fx.flame(v3.copy(at).setY(at.y + 0.3), 0xcfefff, 1, 0.8, 0.6);
-      if (frozen && Math.random() < 0.3) this.arena.fx.sparksAt(at, 0xffffff, 1, { speed: 1.5, cone: 1, grav: 0.05, life: [0.3, 0.6], len: 0.4 });
+    }
+    if (emit) for (const { band, indices } of this.statusContours.values()) {
+      const index = indices[Math.floor(Math.random() * indices.length)];
+      emitElementMotes(this.arena.fx, this.meshes[index], band.effect, band.compact ? 'block' : 'group');
     }
   }
 
@@ -575,6 +842,9 @@ export class Fighter3D {
   playCrumble(dur = 1400): number {
     if (this.crumbled) return dur;
     this.crumbled = true;
+    this.clearHitPattern();
+    this.clearStatusContours();
+    this.contactShadow.visible = false;
     this.root.updateMatrixWorld(true);
     const centre = v3.copy(this.root.position).setY(0.5);
     const life = (dur / 1000) * 1.25;
@@ -589,7 +859,7 @@ export class Fighter3D {
     this.meshes.forEach((mesh, i) => this.solid[i] && scatter(mesh, 0.92));
     this.meshes.forEach((mesh) => (mesh.visible = false));
     for (const rig of this.rigs.values()) {
-      rig.pose.traverse((o) => o instanceof Mesh && scatter(o as BlockMesh, 0.6));
+      for (const mesh of rig.blocks) scatter(mesh, 0.6);
       rig.holder.visible = false;
     }
     this.arena.fx.ring(v1.copy(centre).setY(0.06), 0xffffff, 1, this.halfLength + 4, 0.6, undefined, 0.3);
@@ -604,7 +874,8 @@ export class Fighter3D {
   private idlePose(slot: number, rig: SlotRig) {
     const phase = ((((this.arena.now - this.t0) / IDLE_PERIOD_MS + slot * 0.21) % 1) + 1) % 1;
     if (rig.slot.type === 'Artifact') {
-      restQ.identity();
+      // Слоты развёрнуты к сопернику, а лицевая сторона артефакта — к камере.
+      restQ.setFromAxisAngle(UP, -this.facing * 62 * DEG);
       restP.set(0, 0.15 * Math.sin(phase * Math.PI * 2), 0);
       return;
     }
@@ -613,10 +884,18 @@ export class Fighter3D {
     restP.set(...pose.pos);
   }
 
-  private applyBodyRotation(yaw: number, pitch: number, leftHand: boolean, extraPitch: number) {
-    // разворот «к оружейной руке»: для правой — носом к +X, это отрицательный угол вокруг Y
-    this.body.rotation.y = -yaw * YAW_SCALE * DEG * (leftHand ? -1 : 1);
-    this.body.rotation.x = -pitch * 0.6 * DEG + extraPitch;
+  private setBodyPose(x: number, z: number, lift: number, yaw: number, pitch: number) {
+    const sin = Math.sin(pitch), cos = Math.cos(pitch);
+    let bottom = Infinity;
+    // Разрушение кубов меняет их вид, а опора корпуса остаётся по форме чертежа.
+    for (const profile of this.profiles) {
+      for (let j = 0; j < profile.length; j += 2) {
+        bottom = Math.min(bottom, profile[j] * cos - profile[j + 1] * sin);
+      }
+    }
+    // Наклон разворачивает тело вокруг нижней точки, а подъём из клипа отрывает её от пола.
+    this.body.rotation.set(pitch, yaw, 0);
+    this.body.position.set(x, Math.max(0, lift) - (bottom === Infinity ? 0 : bottom), z);
   }
 
   update(dt: number) {
@@ -641,7 +920,7 @@ export class Fighter3D {
       if (u >= 1 && this.actions.get(a.slot) === a) this.actions.delete(a.slot);
     }
 
-    // тело: рывок к цели ведёт самое «выдвинутое» действие; прыжок и повороты складываются
+    // Тело ведёт самый дальний рывок и самый высокий подъём из текущих клипов.
     let lead: Action | undefined;
     let leadAdv = 0, hop = 0, yaw = 0, pitch = 0;
     for (const a of this.actions.values()) {
@@ -650,7 +929,7 @@ export class Fighter3D {
       const adv = this.advOf(a, u);
       const pose = sampleBody(a.clip, u, bodyPose);
       const sign = this.rigs.get(a.slot)?.slot.isLeftHand ?? this.opts.slots[a.slot]?.isLeftHand ? -1 : 1;
-      hop += pose.hop;
+      hop = Math.max(hop, pose.hop);
       yaw += pose.yaw * sign;
       pitch += pose.pitch;
       if (!lead || adv >= leadAdv) {
@@ -662,7 +941,7 @@ export class Fighter3D {
     this.bodyOffset.lerp(target, 1 - Math.exp(-26 * dt));
 
     // уворот
-    let retreat = 0, lean = 0, evadeHop = 0;
+    let retreat = 0, lean = 0, evadeHop = 0, landed = false;
     if (this.evade) {
       const u = (now - this.evade.start) / this.evade.dur;
       if (u >= 1) this.evade = undefined;
@@ -675,7 +954,7 @@ export class Fighter3D {
         lean = -10 * DEG * Math.sin(Math.PI * air);
         if (!this.evade.landed && air >= 1) {
           this.evade.landed = true;
-          this.arena.fx.dust(this.footPoint(0), 8, { speed: 3, size: 1.1 });
+          landed = true;
         }
       }
     }
@@ -687,11 +966,13 @@ export class Fighter3D {
     this.tiltVel *= Math.max(0, 1 - 11 * dt);
     this.tilt += this.tiltVel * dt;
 
-    const breathe = this.crumbled ? 0 : 0.05 * Math.sin((now / 1000) * 2.1 + this.phase);
     this.root.position.copy(this.home).add(this.knock);
-    this.body.position.set(this.bodyOffset.x, hop + evadeHop + breathe, this.bodyOffset.z + retreat);
-    this.body.rotation.y = -yaw * YAW_SCALE * DEG;
-    this.body.rotation.x = -pitch * 0.6 * DEG + this.tilt * 0.35 - lean;
+    const lift = Math.max(hop, evadeHop);
+    this.setBodyPose(this.bodyOffset.x, this.bodyOffset.z + retreat, lift, -yaw * YAW_SCALE * DEG, -pitch * 0.6 * DEG + this.tilt * 0.35 - lean);
+    this.contactShadow.position.x = this.body.position.x;
+    this.contactShadow.position.z = this.body.position.z;
+    this.contactShadow.material.opacity = 0.58 / (1 + 1.5 * lift);
+    if (landed) this.arena.fx.dust(this.footPoint(0), 8, { speed: 3, size: 1.1 });
 
     // оружие и артефакты
     for (const [k, rig] of this.rigs) {
@@ -708,10 +989,15 @@ export class Fighter3D {
       } else {
         rig.pose.quaternion.copy(restQ);
         rig.pose.position.copy(restP);
-        if (a?.kind === 'artifact') {
-          const bump = Math.sin(Math.PI * Math.min(1, (now - a.start) / a.dur));
-          scale = 1 + 0.6 * bump;
-          lift = 2 * bump;
+        if (rig.slot.type === 'Artifact') {
+          const active = this.activeArtifacts.get(k);
+          const bump = a?.kind === 'artifact' ? Math.sin(Math.PI * Math.min(1, (now - a.start) / a.dur)) : 0;
+          scale = active ? battleArtifactScale(true, bump) : 1 + 0.35 * bump;
+          lift = (active ? 0.25 : 0) + 1.4 * bump;
+          for (const mesh of rig.glowBlocks) {
+            mesh.material.emissive.set(active ? ARTIFACT_GLOW[active] : a?.color ?? 0x000000);
+            mesh.material.emissiveIntensity = active ? 0.5 + 0.16 * Math.sin(now / 145 + k) + 0.35 * bump : 0.8 * bump;
+          }
         }
       }
       const base = rig.slot.scale ?? SLOT_SCALE;
@@ -730,10 +1016,23 @@ export class Fighter3D {
       } else mesh.material.emissiveIntensity = 0.9 * (f.left / f.total);
     }
 
+    if (this.hitCells.length) {
+      const progress = (now - this.hitPatternStart) / this.hitPatternDuration;
+      if (progress >= 1) this.clearHitPattern();
+      else {
+        const alpha = Math.min(1, (1 - progress) * 2);
+        for (const { fill, outline } of this.hitCells) {
+          fill.material.opacity = HIT_FILL_ALPHA * alpha;
+          outline.material.opacity = HIT_OUTLINE_ALPHA * alpha;
+        }
+      }
+    }
+
+    this.root.updateMatrixWorld(true);
     this.updateStatuses(dt);
+    for (const material of this.artifactBlockGlows?.materials.values() ?? []) material.uniforms.time.value = now / 1000;
 
     // шлейфы
-    this.root.updateMatrixWorld(true);
     this.updateWeaponGlow(dt);
     for (const [k, rig] of this.rigs) {
       if (!rig.trail) continue;
@@ -747,10 +1046,18 @@ export class Fighter3D {
   }
 
   dispose() {
+    this.clearHitPattern();
+    this.clearStatusContours();
+    for (const block of this.statuses.keys()) this.clearStatus(block);
+    this.contactShadow.geometry.dispose();
+    this.contactShadow.material.dispose();
     for (const mesh of this.meshes) mesh.material.dispose();
+    for (const shell of this.artifactBlockGlows?.shells.values() ?? []) shell.geometry.dispose();
+    for (const material of this.artifactBlockGlows?.materials.values() ?? []) material.dispose();
     for (const rig of this.rigs.values()) {
       rig.trail?.dispose();
-      rig.pose.traverse((o) => o instanceof Mesh && (o.material as MeshStandardMaterial).dispose());
+      for (const mesh of rig.blocks) mesh.material.dispose();
+      rig.effects?.dispose();
     }
   }
 }

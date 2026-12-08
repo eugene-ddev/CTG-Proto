@@ -1,27 +1,52 @@
+import { ArrowButton } from '../ui/ArrowButton';
+import { selectTextTab, textControl, textTab } from '../ui/TextControl';
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { SCENE } from './keys';
 import { isUnlocked } from '../core/craft';
+import { browserStorage } from '../core/save';
 import { BLUEPRINT_KIND_LABEL, ROTATION_BLUEPRINTS, blueprintCost, getItem, itemModel } from '../data/catalog';
-import type { BlockGeometry, Blueprint, BlueprintKind } from '../data/types';
-import { STAT_LABEL } from '../data/labels';
+import type { BlockGeometry, Blueprint, BlueprintKind, Vec3 } from '../data/types';
+import { artifactUpgradeText, STAT_LABEL } from '../data/labels';
 import { weaponLevelName } from '../data/weaponLooks';
 import { store } from '../game/store';
 import { Button } from '../ui/Button';
+import { adjacentPart, rotateModelPart, type ModelAxis } from '../ui/modelDraft';
 import { Card, dottedLine } from '../ui/Panel';
-import { TEX } from '../ui/textures';
 import { text } from '../ui/text';
 import { COLOR, STAT_COLOR } from '../ui/theme';
 import { VoxelView } from '../ui/VoxelView';
 
 const LEVELS = [1, 2, 3];
+const DRAFT_PREFIX = 'ctg-model-draft:';
+const CUSTOM_DRAFT = 'custom';
+const TOOL_LABEL = { select: 'Выбрать деталь', cube: 'Куб', triangle: 'Сегмент' };
+type ModelTool = keyof typeof TOOL_LABEL;
+
+interface ModelDraft {
+  key: string;
+  name: string;
+  blocks: BlockGeometry[];
+  undo: BlockGeometry[][];
+  saved?: boolean;
+}
+
+function isModelPart(value: unknown): value is BlockGeometry {
+  if (!value || typeof value !== 'object') return false;
+  const b = value as Partial<BlockGeometry>;
+  const vector = (v: unknown, length: number) => Array.isArray(v) && v.length === length && v.every(Number.isFinite);
+  return (b.shape === 'cube' || b.shape === 'triangle') && vector(b.pos, 3) && vector(b.rot, 3)
+    && (b.quat === undefined || vector(b.quat, 4))
+    && (b.color === undefined || typeof b.color === 'string')
+    && (b.scale === undefined || (Number.isFinite(b.scale) && b.scale > 0))
+    && (b.opacity === undefined || (Number.isFinite(b.opacity) && b.opacity >= 0 && b.opacity <= 1));
+}
 
 /** Собранный боец игрока по этому чертежу — его кубы показывают настоящую раскраску по статам. */
 const ownerOf = (bp: Blueprint) => (bp.kind === 'character' ? store.state.characters.find((c) => c.blueprintId === bp.id) : undefined);
 
 /**
- * Просмотр моделей чертежей в ротации: оружие — по уровням (обычное, улучшенное, сияющее),
- * зелья — по вариантам, персонаж — в цветах собранного бойца.
+ * Просмотр чертежей и сборка локальных черновиков.
  */
 export class ModelsScene extends BaseScene {
   private current!: Blueprint;
@@ -43,15 +68,33 @@ export class ModelsScene extends BaseScene {
   private slotsVisible = true;
   private colorBtn!: Button;
   private slotBtn!: Button;
+  private inspectPane!: Phaser.GameObjects.Container;
+  private editorPane!: Phaser.GameObjects.Container;
+  private editBtn!: Button;
+  private draftTitle!: Phaser.GameObjects.Text;
+  private editHint!: Phaser.GameObjects.Text;
+  private partInfo!: Phaser.GameObjects.Text;
+  private startPart!: Button;
+  private undoBtn!: Button;
+  private deleteBtn!: Button;
+  private exportBtn!: Button;
+  private toolButtons = new Map<ModelTool, Button>();
+  private rotationButtons: Button[] = [];
+  private drafts = new Map<string, ModelDraft>();
+  private draft?: ModelDraft;
+  private storage = browserStorage();
+  private tool: ModelTool = 'select';
+  private selected?: number;
 
   constructor() {
     super(SCENE.models);
   }
 
   create() {
-    this.setupScreen({ title: 'Модели', subtitle: 'Все кубы и призмы одного размера · поворот ← → или Q / E · наведи на блок' });
+    this.setupScreen({ title: 'Модели', subtitle: 'Перетащи модель или нажми ← → / Q E, чтобы повернуть её' });
     this.rows.clear();
     this.view = undefined;
+    this.draft = undefined;
 
     // тип чертежа (2 ряда по 3) и список чертежей этого типа
     this.list = new Card(this, 40, 150, 300, 540, { title: 'Чертежи' });
@@ -59,37 +102,52 @@ export class ModelsScene extends BaseScene {
     const kinds = (Object.keys(BLUEPRINT_KIND_LABEL) as BlueprintKind[]).filter((kind) => ROTATION_BLUEPRINTS().some((b) => b.kind === kind));
     kinds.forEach((kind, i) => {
       const perRow = kinds.length <= 4 ? kinds.length : 3;
-      const t = text(this, (i % perRow) * (this.list.innerW / perRow), Math.floor(i / perRow) * 24, BLUEPRINT_KIND_LABEL[kind], { kind: 'display', size: 15, color: COLOR.inkQuiet })
-        .setInteractive({ useHandCursor: true })
-        .on('pointerup', () => this.showKind(kind));
+      const t = textTab(this, (i % perRow) * (this.list.innerW / perRow), Math.floor(i / perRow) * 24,
+        BLUEPRINT_KIND_LABEL[kind], 15, () => this.showKind(kind));
       this.list.content.add(t);
       this.kindChips.set(kind, t);
     });
     this.listRows = this.add.container(0, 60);
     this.list.content.add(this.listRows);
+    this.list.content.add(new Button(this, this.list.innerW / 2, this.list.innerH - 22, 'Своя модель', {
+      variant: 'beige', width: this.list.innerW, height: 40, onClick: () => this.openDraft(true),
+    }));
 
     // сама модель
     this.viewCard = new Card(this, 360, 150, 560, 540, { title: ' ' });
     const arrowY = this.viewCard.innerH - 22;
-    const left = this.add.image(this.viewCard.innerW / 2 - 70, arrowY, TEX.arrowLeft).setScale(2).setInteractive({ useHandCursor: true });
-    const right = this.add.image(this.viewCard.innerW / 2 + 70, arrowY, TEX.arrowRight).setScale(2).setInteractive({ useHandCursor: true });
-    left.on('pointerup', () => this.rotate(-1));
-    right.on('pointerup', () => this.rotate(1));
+    const left = new ArrowButton(this, this.viewCard.innerW / 2 - 70, arrowY, -1, () => this.rotate(-1));
+    const right = new ArrowButton(this, this.viewCard.innerW / 2 + 70, arrowY, 1, () => this.rotate(1));
     this.yawText = text(this, this.viewCard.innerW / 2, arrowY, '0°', { kind: 'mono', size: 14, color: COLOR.inkQuiet }).setOrigin(0.5);
     this.chips = this.add.container(0, 0);
-    this.viewCard.content.add([left, right, this.yawText, this.chips]);
+    this.startPart = new Button(this, this.viewCard.innerW / 2, (this.viewCard.innerH - 50) / 2 + 10, '', {
+      width: 220, height: 46, onClick: () => this.placeFirstPart(),
+    });
+    this.viewCard.content.add([left, right, this.yawText, this.chips, this.startPart]);
 
     // информация и переключатели
-    const side = new Card(this, 940, 150, 300, 540, { title: 'Инфо' });
+    const side = new Card(this, 940, 150, 300, 540, { title: 'Модель' });
+    this.inspectPane = this.add.container(0, 0);
+    side.content.add(this.inspectPane);
     this.info = text(this, 0, 0, '', { size: 15, wrap: side.innerW });
     this.info.setLineSpacing(4);
-    side.content.add(this.info);
+    this.inspectPane.add(this.info);
     this.colorBtn = new Button(this, side.innerW / 2, 222, '', { variant: 'beige', width: side.innerW, height: 44, size: 18, onClick: () => this.toggleColors() });
     this.slotBtn = new Button(this, side.innerW / 2, 274, '', { variant: 'beige', width: side.innerW, height: 44, size: 18, onClick: () => this.toggleSlots() });
-    side.content.add([this.colorBtn, this.slotBtn, dottedLine(this, 0, 308, side.innerW)]);
+    this.inspectPane.add([this.colorBtn, this.slotBtn, dottedLine(this, 0, 308, side.innerW)]);
     this.hoverInfo = text(this, 0, 320, '', { kind: 'mono', size: 12, color: COLOR.inkQuiet, wrap: side.innerW });
     this.hoverInfo.setLineSpacing(3);
-    side.content.add(this.hoverInfo);
+    this.inspectPane.add(this.hoverInfo);
+    this.createEditor(side);
+    this.editBtn = new Button(this, side.innerW / 2, side.innerH - 22, '', {
+      width: side.innerW, height: 40, onClick: () => {
+        if (this.draft) {
+          this.draft = undefined;
+          this.show(this.yaw());
+        } else this.openDraft(false);
+      },
+    });
+    side.content.add(this.editBtn);
 
     this.input.keyboard?.on('keydown-LEFT', () => this.rotate(-1));
     this.input.keyboard?.on('keydown-Q', () => this.rotate(-1));
@@ -100,14 +158,13 @@ export class ModelsScene extends BaseScene {
   }
 
   private showKind(kind: BlueprintKind) {
-    for (const [k, t] of this.kindChips) t.setColor(k === kind ? COLOR.ink : COLOR.inkQuiet).setFontStyle(k === kind ? 'bold' : '');
+    for (const [k, t] of this.kindChips) selectTextTab(t, k === kind);
     this.listRows.removeAll(true);
     this.rows.clear();
     const items = ROTATION_BLUEPRINTS().filter((b) => b.kind === kind);
     items.forEach((bp, i) => {
       const y = i * 24;
-      const row = text(this, 0, y, bp.name, { size: 15, wrap: this.list.innerW - 30 }).setInteractive({ useHandCursor: true });
-      row.on('pointerup', () => this.select(bp));
+      const row = textControl(this, 0, y, bp.name, { size: 15, wrap: this.list.innerW - 30, onClick: () => this.select(bp) });
       row.on('pointerover', () => row !== this.rows.get(this.current?.id) && row.setColor(COLOR.inkQuiet));
       row.on('pointerout', () => row !== this.rows.get(this.current?.id) && row.setColor(COLOR.ink));
       this.listRows.add(row);
@@ -124,13 +181,14 @@ export class ModelsScene extends BaseScene {
     this.rows.get(bp.id)?.setColor(COLOR.ink).setFontStyle('bold');
     this.level = 1;
     this.variant = 0;
+    this.draft = undefined;
     this.show(0);
   }
 
-  /** Блоки показанной модели: у оружия — модель выбранного уровня. */
+  /** Блоки модели выбранного уровня. */
   private modelBlocks(): BlockGeometry[] {
     const bp = this.current;
-    return bp.kind === 'weapon' ? itemModel(bp.itemId, this.level)?.blocks ?? bp.blocks : bp.blocks;
+    return bp.kind === 'weapon' || bp.kind === 'artifact' ? itemModel(bp.itemId, this.level)?.blocks ?? bp.blocks : bp.blocks;
   }
 
   /** Цвет блока при включённых цветах: кубы бойца, жидкость зелья; остальное — цвета самой модели. */
@@ -153,36 +211,60 @@ export class ModelsScene extends BaseScene {
     const bp = this.current;
     const isChar = bp.kind === 'character';
     this.view?.destroy();
-    this.blocks = this.modelBlocks();
-    const colored = this.colored();
-    this.view = new VoxelView(this, this.viewCard.innerW / 2, (this.viewCard.innerH - 50) / 2 + 10, {
+    this.view = undefined;
+    this.blocks = this.draft?.blocks ?? this.modelBlocks();
+    this.inspectPane.setVisible(!this.draft);
+    this.editorPane.setVisible(!!this.draft);
+    this.editBtn.setCaption(this.draft ? 'К просмотру' : 'Редактировать');
+    this.yawText.setText(`${yaw}°`);
+    this.startPart.setVisible(!!this.draft && !this.blocks.length);
+    this.drawChips();
+    if (this.draft) this.refreshEditor();
+    if (!this.blocks.length) return;
+
+    const colored = !!this.draft || this.colored();
+    const shape = this.tool === 'select' ? undefined : this.tool;
+    const view = new VoxelView(this, this.viewCard.innerW / 2, (this.viewCard.innerH - 50) / 2 + 10, {
       blocks: this.blocks,
       width: this.viewCard.innerW - 20,
       height: this.viewCard.innerH - 90,
-      slots: isChar ? bp.slots.filter((s) => s.type === 'Hand') : undefined,
-      colorOf: colored ? this.colorOf() : undefined,
+      slots: !this.draft && isChar ? bp.slots.filter((s) => s.type === 'Hand') : undefined,
+      colorOf: !this.draft && colored ? this.colorOf() : undefined,
       neutral: !colored,
       interactive: true,
-      maxBlockPx: 46,
+      maxBlockPx: this.draft ? 60 : 46,
       yaw,
+      outlineOf: this.draft ? (i) => i === this.selected ? 0x1675ae : undefined : undefined,
+      faceHoverColor: this.draft && shape
+        ? (i, normal) => adjacentPart(this.blocks, i, normal, shape) ? 0x25803b : 0xbc4738
+        : undefined,
     });
-    this.view.setSlotsVisible(this.slotsVisible);
-    this.view.on('blockover', (i: number) => this.showBlock(i));
-    this.view.on('blockout', () => this.hoverInfo.setText('Наведи на блок —\nздесь его данные.'));
-    this.viewCard.content.add(this.view);
-    this.yawText.setText(`${yaw}°`);
+    this.view = view;
+    view.setSlotsVisible(this.slotsVisible);
+    view.on('rotationend', () => this.yawText.setText(`${this.yaw()}°`));
+    this.viewCard.content.addAt(view, 0);
+    if (this.draft) {
+      view.on('blockclick', (i: number, normal: Vec3) => this.editPart(i, normal));
+      return;
+    }
+
+    view.on('blockover', (i: number) => this.showBlock(i));
+    view.on('blockout', () => this.hoverInfo.setText('Наведи на блок —\nздесь его данные.'));
     this.hoverInfo.setText('Наведи на блок —\nздесь его данные.');
-    this.drawChips();
 
     const cubes = this.blocks.filter((b) => b.shape === 'cube').length;
     const lines = [
       bp.kind === 'weapon' ? weaponLevelName(bp.name, this.level) : bp.name,
       `Тип: ${BLUEPRINT_KIND_LABEL[bp.kind].toLowerCase()}`,
       `Чертёж: ${isUnlocked(store.state, bp.id) ? 'открыт' : 'закрыт'}`,
-      `Блоков: ${this.blocks.length} (кубов ${cubes}, призм ${this.blocks.length - cubes})`,
-      `Крафт: ${blueprintCost(bp)} куб.`,
+      `Деталей: ${this.blocks.length} (кубов ${cubes}, сегментов ${this.blocks.length - cubes})`,
+      `Сборка: ${blueprintCost(bp)} куб.`,
     ];
     if (bp.kind === 'weapon') lines.push(`По уровням: ${LEVELS.map((l) => itemModel(bp.itemId, l)?.blocks.length ?? bp.blocks.length).join(' / ')}`);
+    if (bp.kind === 'artifact') {
+      const item = getItem(bp.itemId);
+      if (item.kind === 'artifact' && item.artifact) lines.push(artifactUpgradeText(item.artifact, this.level));
+    }
     if (isChar) {
       lines.push(`Категория: ${bp.category}`);
       lines.push(`Слоты рук: ${bp.slots.filter((s) => s.type === 'Hand').length}`);
@@ -192,21 +274,23 @@ export class ModelsScene extends BaseScene {
     this.slotBtn.setCaption(this.slotsVisible ? 'Слоты: показаны' : 'Слоты: скрыты').setEnabled(isChar);
   }
 
-  /** Переключатель над моделью: уровни оружия или варианты зелья. */
+  /** Переключатель уровней снаряжения или вариантов предмета. */
   private drawChips() {
     const bp = this.current;
     this.chips.removeAll(true);
-    const labels = bp.kind === 'weapon' ? LEVELS.map((l) => `УР. ${l}`) : bp.kind === 'potion' || bp.kind === 'gem' ? bp.variants.map((v) => v.label.toUpperCase()) : [];
+    if (this.draft?.key === CUSTOM_DRAFT) return;
+    const leveled = bp.kind === 'weapon' || bp.kind === 'artifact';
+    const labels = leveled ? LEVELS.map((l) => `УР. ${l}`) : bp.kind === 'potion' || bp.kind === 'gem' ? bp.variants.map((v) => v.label.toUpperCase()) : [];
     if (labels.length < 2) return;
-    const active = bp.kind === 'weapon' ? this.level - 1 : this.variant;
+    const active = leveled ? this.level - 1 : this.variant;
     const made = labels.map((label, i) => {
-      const on = i === active;
-      const chip = text(this, 0, 0, label, { kind: 'display', size: 15, color: on ? COLOR.ink : COLOR.inkQuiet }).setFontStyle(on ? 'bold' : '').setInteractive({ useHandCursor: true });
-      chip.on('pointerup', () => {
-        if (bp.kind === 'weapon') this.level = i + 1;
+      const chip = textTab(this, 0, 0, label, 15, () => {
+        if (leveled) this.level = i + 1;
         else this.variant = i;
-        this.show((Math.round((this.view?.currentYaw ?? 0) / 90) * 90) % 360);
+        if (this.draft) this.openDraft(false);
+        else this.show(this.yaw());
       });
+      selectTextTab(chip, i === active);
       return chip;
     });
     const gap = 18;
@@ -222,16 +306,178 @@ export class ModelsScene extends BaseScene {
 
   private showBlock(i: number) {
     const block = this.blocks[i];
-    const lines = [`БЛОК #${i}`, `форма  ${block.shape === 'cube' ? 'куб' : 'призма'}`, `поз    ${block.pos.join(', ')}`, `пов    ${block.rot.join(', ')}`];
+    const lines = [`БЛОК #${i}`, `форма  ${TOOL_LABEL[block.shape].toLowerCase()}`, `поз    ${block.pos.join(', ')}`, `пов    ${block.rot.join(', ')}`];
     const owner = ownerOf(this.current);
     if (owner && this.colored()) lines.push(`стата  ${STAT_LABEL[owner.blockStats[i]]}`);
     this.hoverInfo.setText(lines.join('\n'));
   }
 
+  private createEditor(card: Card) {
+    const pane = this.add.container(0, 0);
+    this.editorPane = pane;
+    card.content.add(pane);
+    const w = card.innerW;
+    const half = (w - 8) / 2;
+    const button = (x: number, y: number, width: number, label: string, onClick: () => void) => {
+      const b = new Button(this, x, y, label, { width, height: 36, variant: 'beige', onClick });
+      pane.add(b);
+      return b;
+    };
+    this.draftTitle = text(this, 0, 0, '', { size: 15, weight: 700, wrap: w });
+    this.editHint = text(this, 0, 133, '', { size: 12, color: COLOR.inkQuiet, wrap: w });
+    this.partInfo = text(this, 0, 187, '', { kind: 'mono', size: 12, wrap: w });
+    pane.add([this.draftTitle, this.editHint, dottedLine(this, 0, 176, w), this.partInfo]);
+
+    this.toolButtons.clear();
+    this.toolButtons.set('select', button(w / 2, 66, w, TOOL_LABEL.select, () => this.setTool('select')));
+    this.toolButtons.set('cube', button(half / 2, 108, half, TOOL_LABEL.cube, () => this.setTool('cube')));
+    this.toolButtons.set('triangle', button(w - half / 2, 108, half, TOOL_LABEL.triangle, () => this.setTool('triangle')));
+    const axisW = (w - 16) / 3;
+    this.rotationButtons = ([0, 1, 2] as const).map((axis) => button(
+      axisW / 2 + axis * (axisW + 8), 251, axisW, `${'XYZ'[axis]} +90°`, () => this.rotatePart(axis),
+    ));
+    this.deleteBtn = button(w / 2, 293, w, 'Удалить деталь', () => this.deletePart());
+    this.undoBtn = button(half / 2, 335, half, 'Отменить', () => this.undoEdit());
+    this.exportBtn = button(w - half / 2, 335, half, 'Скачать JSON', () => this.exportDraft());
+  }
+
+  private openDraft(custom: boolean) {
+    const { id, name, kind } = this.current;
+    const key = custom ? CUSTOM_DRAFT : `${id}:${this.level}:${this.variant}`;
+    const yaw = custom && this.draft?.key !== key ? 0 : this.yaw();
+    if (!this.drafts.has(key)) {
+      const draftName = custom ? 'Своя модель' : kind === 'weapon' ? weaponLevelName(name, this.level) : name;
+      const colorOf = this.colorOf();
+      const saved = this.loadDraft(key);
+      const blocks = saved ?? (custom ? [] : this.modelBlocks().map((block, i) => {
+        const color = colorOf?.(i);
+        return color === undefined ? { ...block } : { ...block, color: `#${color.toString(16).padStart(6, '0')}` };
+      }));
+      this.drafts.set(key, { key, name: draftName, blocks, undo: [] });
+    }
+    this.draft = this.drafts.get(key);
+    this.tool = custom ? 'cube' : 'select';
+    this.selected = undefined;
+    this.show(yaw);
+  }
+
+  private loadDraft(key: string): BlockGeometry[] | undefined {
+    try {
+      const raw = this.storage?.getItem(DRAFT_PREFIX + key);
+      if (!raw) return;
+      const data: unknown = JSON.parse(raw);
+      if (Array.isArray(data) && data.every(isModelPart)) return data;
+    } catch {
+      // Повреждённый или недоступный черновик открывается с исходной геометрией.
+    }
+  }
+
+  private setTool(tool: ModelTool) {
+    this.tool = tool;
+    this.show(this.yaw());
+  }
+
+  private refreshEditor() {
+    const draft = this.draft!;
+    const shape = this.tool === 'select' ? 'cube' : this.tool;
+    const selected = this.selected === undefined ? undefined : draft.blocks[this.selected];
+    this.draftTitle.setText(`${draft.name}\nДеталей: ${draft.blocks.length}`);
+    this.partInfo.setText(selected
+      ? `${TOOL_LABEL[selected.shape]} · ${selected.pos.join(', ')}\nПоворот: ${selected.rot.map((n) => Math.round(n)).join('°, ')}°`
+      : 'Деталь не выбрана');
+    this.editHint.setText(!draft.blocks.length ? 'Поставь первую деталь в центре.'
+      : this.tool === 'select' ? 'Нажми на деталь, чтобы выбрать её.' : 'Нажми на грань, чтобы добавить деталь.');
+    this.startPart.setCaption(`Первый ${TOOL_LABEL[shape].toLowerCase()}`);
+    for (const [tool, button] of this.toolButtons) button.setVariant(tool === this.tool ? 'wood' : 'beige');
+    this.rotationButtons.forEach((b) => b.setEnabled(!!selected));
+    this.deleteBtn.setEnabled(!!selected);
+    this.undoBtn.setEnabled(draft.undo.length > 0);
+    this.exportBtn.setEnabled(draft.blocks.length > 0);
+    if (draft.saved === false) this.editHint.setText('Браузер не сохранил черновик. Можно скачать JSON.');
+  }
+
+  private placeFirstPart() {
+    if (!this.draft || this.draft.blocks.length) return;
+    const shape = this.tool === 'select' ? 'cube' : this.tool;
+    this.commitEdit([{ shape, pos: [0, 0, 0], rot: [0, 0, 0] }], 0);
+  }
+
+  private editPart(index: number, normal: Vec3) {
+    if (!this.draft) return;
+    if (this.tool === 'select') {
+      this.selected = index;
+      this.view?.redraw();
+      this.refreshEditor();
+      return;
+    }
+    const part = adjacentPart(this.blocks, index, normal, this.tool);
+    if (!part) {
+      this.editHint.setText('Выбери ровную грань со свободной соседней клеткой.');
+      return;
+    }
+    this.commitEdit([...this.blocks, part], this.blocks.length);
+  }
+
+  private rotatePart(axis: ModelAxis) {
+    const index = this.selected;
+    if (!this.draft || index === undefined) return;
+    this.commitEdit(this.blocks.map((b, i) => i === index ? rotateModelPart(b, axis) : b), index);
+  }
+
+  private deletePart() {
+    if (!this.draft || this.selected === undefined) return;
+    this.commitEdit(this.blocks.filter((_, i) => i !== this.selected));
+  }
+
+  private commitEdit(blocks: BlockGeometry[], selected?: number) {
+    const draft = this.draft!;
+    draft.undo.push(draft.blocks);
+    if (draft.undo.length > 50) draft.undo.shift();
+    draft.blocks = blocks;
+    this.selected = selected;
+    this.saveDraft(draft);
+    this.show(this.yaw());
+  }
+
+  private undoEdit() {
+    const draft = this.draft;
+    const previous = draft?.undo.pop();
+    if (!draft || !previous) return;
+    draft.blocks = previous;
+    this.selected = undefined;
+    this.saveDraft(draft);
+    this.show(this.yaw());
+  }
+
+  private saveDraft(draft: ModelDraft) {
+    draft.saved = false;
+    try {
+      if (!this.storage) return;
+      this.storage.setItem(DRAFT_PREFIX + draft.key, JSON.stringify(draft.blocks));
+      draft.saved = true;
+    } catch {
+      // Черновик остаётся в памяти и доступен для экспорта.
+    }
+  }
+
+  private exportDraft() {
+    if (!this.draft?.blocks.length) return;
+    const { key, blocks } = this.draft;
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ blocks }, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${key.replaceAll(':', '-')}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  private yaw() {
+    return (Math.round((this.view?.currentYaw ?? Number(this.yawText.text.slice(0, -1))) / 90) * 90) % 360;
+  }
+
   private rotate(step: number) {
-    if (!this.view) return;
-    this.view.rotateBy(step);
-    const yaw = (((Math.round(this.view.currentYaw / 90) + step) * 90) % 360 + 360) % 360;
+    const yaw = (this.yaw() + step * 90 + 360) % 360;
+    this.view?.rotateBy(step);
     this.yawText.setText(`${yaw}°`);
   }
 
