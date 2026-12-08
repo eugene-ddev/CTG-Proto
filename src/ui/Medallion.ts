@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
 import { chestIcon } from './ItemIcon';
 import { text } from './text';
-import { WOOD_COLOR } from './theme';
+import { GAME_W, WOOD_COLOR } from './theme';
 import { uiIcon } from './UiIcon';
 import { WOOD_TEX } from './woodTextures';
 
@@ -36,13 +36,15 @@ export class Medallion extends Phaser.GameObjects.Container {
 
 /** Боковая навигация в лобби. */
 export function lobbyMedallions(scene: Phaser.Scene, open: Record<MedallionIcon, () => void>) {
-  const links = [
-    [174, 268, 'Персонаж', 'character'],
-    [174, 407, 'Чертежи', 'blueprint'],
-    [174, 546, 'Рейтинг', 'rating'],
-    [1106, 198, 'Настройки', 'settings'],
-    [1106, 337, 'Инвентарь', 'inventory'],
-    [1106, 476, 'Журнал', 'journal'],
+  const rows = [
+    [['Персонаж', 'character'], ['Настройки', 'settings']],
+    [['Чертежи', 'blueprint'], ['Инвентарь', 'inventory']],
+    [['Рейтинг', 'rating'], ['Журнал', 'journal']],
   ] as const;
-  return links.map(([x, y, label, icon]) => new Medallion(scene, x, y, label, icon, open[icon]).setScale(1.16));
+  const columns = [174, GAME_W - 174];
+  const firstY = 230;
+  const rowGap = 139;
+  return rows.flatMap((links, row) => links.map(([label, icon], column) =>
+    new Medallion(scene, columns[column], firstY + row * rowGap, label, icon, open[icon]).setScale(1.16),
+  ));
 }
