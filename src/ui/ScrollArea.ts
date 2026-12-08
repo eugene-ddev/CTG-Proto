@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
+import { isDragRelease, setDragging } from './dragGuard';
 import { text, type TextOpts } from './text';
+import { Tooltip } from './Tooltip';
 
 const BAR_W = 4;
 /** Зазор между содержимым и полосой прокрутки. */
@@ -15,9 +17,10 @@ function setInputEnabled(o: Phaser.GameObjects.GameObject, on: boolean, viewport
   if (o instanceof Phaser.GameObjects.Container) for (const c of o.list) setInputEnabled(c, on, viewport);
 }
 const WHEEL_K = 0.5;
+const SWIPE_THRESHOLD = 8;
 
 /**
- * Область с вертикальной прокруткой колесом мыши (и перетаскиванием ползунка справа).
+ * Область с вертикальной прокруткой свайпом, колесом мыши и перетаскиванием ползунка справа.
  * По умолчанию скрывает строки, не поместившиеся целиком. Для крупных виджетов clipEdges
  * обрезает по краям окна в WebGL, в Canvas используется построчное скрытие.
  * Левый верхний угол в (x, y), окно w × h. Дети — в `content`; после наполнения — layout().
@@ -28,6 +31,8 @@ export class ScrollArea extends Phaser.GameObjects.Container {
   private contentH = 0;
   private readonly bar: Phaser.GameObjects.Graphics;
   private readonly knob: Phaser.GameObjects.Zone;
+  private readonly touchArea: Phaser.GameObjects.Zone;
+  private swipe: { id: number; x: number; y: number; lastY: number; dragging: boolean } | null = null;
   private dragY0: number | null = null;
   private readonly clipEdges: boolean;
 
@@ -36,7 +41,8 @@ export class ScrollArea extends Phaser.GameObjects.Container {
     this.content = scene.add.container(0, 0);
     this.bar = scene.add.graphics();
     this.knob = scene.add.zone(w + BAR_GAP + BAR_W / 2, 0, 14, 10).setOrigin(0.5, 0).setInteractive({ useHandCursor: true, draggable: true });
-    this.add([this.content, this.bar, this.knob]);
+    this.touchArea = scene.add.zone(0, 0, w, h).setOrigin(0).setVisible(false).setInteractive();
+    this.add([this.touchArea, this.content, this.bar, this.knob]);
     this.clipEdges = clipEdges && scene.game.renderer.type === Phaser.WEBGL;
     if (this.clipEdges) {
       const mask = scene.add.rectangle(x, y, w, h, 0xffffff).setOrigin(0).removeFromDisplayList();
@@ -60,14 +66,65 @@ export class ScrollArea extends Phaser.GameObjects.Container {
       if (track > 0) this.scrollTo((dragY / track) * this.maxOffset());
     });
     this.knob.on('dragend', () => (this.dragY0 = null));
+    this.enableSwipe(scene);
     scene.add.existing(this);
   }
 
-  /** Курсор над окном области (мировые координаты). */
+  private enableSwipe(scene: Phaser.Scene) {
+    const down = (p: Phaser.Input.Pointer, hits: Phaser.GameObjects.GameObject[]) => {
+      if (!p.wasTouch || this.swipe || hits[0]?.input?.draggable) return;
+      // Первый подходящий ScrollArea вверх от объекта под пальцем. Модалка перехватывает касание своим фоном.
+      for (let target: Phaser.GameObjects.GameObject | null = hits[0] ?? null; target; target = target.parentContainer) {
+        if (!(target instanceof ScrollArea) || target.maxOffset() === 0 || !target.hitsPointer(p)) continue;
+        if (target === this) this.swipe = { id: p.id, x: p.x, y: p.y, lastY: this.localPointer(p).y, dragging: false };
+        return;
+      }
+    };
+    const move = (p: Phaser.Input.Pointer) => {
+      const swipe = this.swipe;
+      if (swipe?.id !== p.id || !p.isDown) return;
+      if (!swipe.dragging) {
+        const dx = Math.abs(p.x - swipe.x);
+        const dy = Math.abs(p.y - swipe.y);
+        if (Math.max(dx, dy) < SWIPE_THRESHOLD) return;
+        if (dx >= dy || isDragRelease(scene)) {
+          this.swipe = null;
+          return;
+        }
+        swipe.dragging = true;
+        setDragging(scene, true);
+        Tooltip.for(scene).hide();
+      }
+      const y = this.localPointer(p).y;
+      this.scrollBy(swipe.lastY - y);
+      swipe.lastY = y;
+    };
+    const up = (p: Phaser.Input.Pointer) => {
+      if (this.swipe?.id !== p.id) return;
+      if (this.swipe.dragging) scene.time.delayedCall(0, () => setDragging(scene, false));
+      this.swipe = null;
+    };
+    scene.input.on('pointerdown', down);
+    scene.input.on('pointermove', move);
+    scene.input.on('pointerup', up);
+    scene.input.on('pointerupoutside', up);
+    this.once(Phaser.GameObjects.Events.DESTROY, () => {
+      scene.input.off('pointerdown', down);
+      scene.input.off('pointermove', move);
+      scene.input.off('pointerup', up);
+      scene.input.off('pointerupoutside', up);
+      if (this.swipe?.dragging) setDragging(scene, false);
+      this.swipe = null;
+    });
+  }
+
+  private localPointer(p: Phaser.Input.Pointer) {
+    return this.getWorldTransformMatrix().applyInverse(p.x, p.y);
+  }
+
+  /** Курсор над окном области с учётом масштаба родительской панели. */
   hitsPointer(p: Phaser.Input.Pointer): boolean {
-    const m = this.getWorldTransformMatrix();
-    const x = p.x - m.tx;
-    const y = p.y - m.ty;
+    const { x, y } = this.localPointer(p);
     return x >= 0 && x <= this.w + BAR_GAP + BAR_W + 6 && y >= 0 && y <= this.h;
   }
 
@@ -143,6 +200,7 @@ export class ScrollArea extends Phaser.GameObjects.Container {
     const g = this.bar.clear();
     const over = this.contentH > this.h;
     this.knob.setVisible(over);
+    this.touchArea.setVisible(over);
     if (!over) return;
     const kh = this.knobH();
     const ky = (this.offset / this.maxOffset()) * (this.h - kh);

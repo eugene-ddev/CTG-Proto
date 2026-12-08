@@ -761,7 +761,8 @@ export class UiKitScene extends BaseScene {
   }
 
   private showDemoLog() {
-    battleLog(this, ['Ход 1 · Варан — меч: 57 урона.', 'Ход 2 · Лобстер — топор: 132 урона (крит ×2).', 'Ход 3 · Варан пропускает ход.']);
+    const events = ['Варан — меч: 57 урона.', 'Лобстер — топор: 132 урона (крит ×2).', 'Варан пропускает ход.'];
+    battleLog(this, Array.from({ length: 36 }, (_, i) => `Ход ${i + 1} · ${events[i % events.length]}`));
   }
 
   private showDemoPause() {
