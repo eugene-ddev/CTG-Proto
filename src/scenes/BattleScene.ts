@@ -41,6 +41,7 @@ import { Battle3DLayer, webglAvailable } from '../render3d/Battle3DLayer';
 import type { AttackCtx, Fighter3D } from '../render3d/Fighter3D';
 import { addBattleTestCameraControls, DEFAULT_BATTLE_TEST_VIEW, type BattleTestCameraView } from '../ui/BattleTestCamera';
 import { battleTestInput, loadBattleTestFighters, saveBattleTestFighters, type BattleTestFighter } from '../game/battleTestSetup';
+import { battleGraphics } from '../game/battleGraphics';
 
 /** Пауза между ходами, мс (TurnDelay клиента — 0.35 с; в прототипе медленнее, чтобы успеть рассмотреть). */
 const TURN_MS = [1500, 760];
@@ -64,18 +65,9 @@ const SLOT_GAP = 40;
 const SKIP_MS = [2000, 1000];
 /** Сколько держится надпись «СТАТА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
 const DISABLE_MS = [1600, 1000];
-/** Ключ настройки рендера боя: '0' — прежняя 2D-изометрия, иначе 3D (three.js). */
-const RENDER_KEY = 'ctg.battle3d';
 /** Ячейка лута и награды в окне итога. */
 const LOOT_CELL = 58;
 const LOOT_GAP = 8;
-function render3dEnabled(): boolean {
-  try {
-    return localStorage.getItem(RENDER_KEY) !== '0';
-  } catch {
-    return true;
-  }
-}
 
 /** Модель бойца в бою: 2D-изометрия (VoxelView) или 3D (Fighter3D). */
 interface FighterView {
@@ -250,8 +242,9 @@ export class BattleScene extends BaseScene {
       this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => store.state.loot && store.act('lootClose'));
     }
     this.layer3d = undefined;
-    if (render3dEnabled() && webglAvailable()) {
-      this.layer3d = new Battle3DLayer(this, GAME_W, GAME_H);
+    const graphics = battleGraphics();
+    if (graphics.mode === '3d' && webglAvailable()) {
+      this.layer3d = new Battle3DLayer(this, GAME_W, GAME_H, graphics);
       // 3D — над фоном экрана, но под заголовком и всем интерфейсом
       const firstText = this.children.list.findIndex((o) => o instanceof Phaser.GameObjects.Text);
       if (firstText >= 0) this.children.moveTo(this.layer3d.image, firstText);
@@ -1013,15 +1006,10 @@ export class BattleScene extends BaseScene {
     if (this.ended) return this.showResult();
     if (this.b.over) return;
     this.paused = true;
-    const renderCaption = () => `Бой: ${render3dEnabled() ? '3D' : '2D'}${render3dEnabled() === !!this.layer3d ? '' : ' · со следующего боя'}`;
     battlePause(this, {
       summary: `Ход ${this.b.turn} · seed ${this.b.seed}`,
-      speed: this.speedCaption(), mode: renderCaption(), onClose: () => this.resume(),
+      speed: this.speedCaption(), onClose: () => this.resume(),
       onSpeed: () => { this.toggleSpeed(); return this.speedCaption(); },
-      onMode: () => {
-        try { localStorage.setItem(RENDER_KEY, render3dEnabled() ? '0' : '1'); } catch { /* Хранилище недоступно. */ }
-        return renderCaption();
-      },
       onSurrender: () => {
         this.b.over = { winner: 'enemy', reason: 'death' };
         this.push('Ты сдался.');

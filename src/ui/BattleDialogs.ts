@@ -20,21 +20,17 @@ export function battleLog(scene: Phaser.Scene, lines: readonly string[], onClose
 interface PauseOpts {
   summary: string;
   speed: string;
-  mode: string;
   onSpeed: () => string;
-  onMode: () => string;
   onSurrender: () => void;
   onLeave: () => void;
   onClose?: () => void;
 }
 
 export function battlePause(scene: Phaser.Scene, opts: PauseOpts) {
-  const m = new Modal(scene, { title: 'Пауза', width: 440, height: 426, onClose: opts.onClose });
+  const m = new Modal(scene, { title: 'Пауза', width: 440, height: 370, onClose: opts.onClose });
   const { content, innerW: w } = m.card;
   const speed = new Button(scene, w / 2, 116, opts.speed, { variant: 'beige', width: w, height: 46, size: 20 });
   speed.setOnClick(() => speed.setCaption(opts.onSpeed()));
-  const mode = new Button(scene, w / 2, 284, opts.mode, { variant: 'beige', width: w, height: 46, size: 20 });
-  mode.setOnClick(() => mode.setCaption(opts.onMode()));
   content.add([
     text(scene, w / 2, 0, opts.summary, { kind: 'mono', size: 13, color: COLOR.inkQuiet }).setOrigin(0.5, 0),
     new Button(scene, w / 2, 56, 'Продолжить', { width: w, height: 52, onClick: () => m.close() }),
@@ -47,7 +43,6 @@ export function battlePause(scene: Phaser.Scene, opts: PauseOpts) {
       variant: 'beige', width: w, height: 46, size: 20,
       onClick: () => { m.destroy(); opts.onLeave(); },
     }),
-    mode,
-    text(scene, w / 2, 322, 'ESC — меню', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0),
+    text(scene, w / 2, 266, 'ESC — меню', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5, 0),
   ]);
 }

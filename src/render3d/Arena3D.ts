@@ -1,10 +1,11 @@
 // Сцена 3D-боя на three.js: бойцы, деревянный пол, свет с тенями и камера.
 // Рисует в свой canvas; Phaser показывает его как текстуру под интерфейсом (Battle3DLayer).
 import {
-  Color, type DirectionalLight, Fog, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera,
+  Color, Fog, Mesh, MeshBasicMaterial, PCFShadowMap, PerspectiveCamera,
   PlaneGeometry, PMREMGenerator, RingGeometry, Scene, ShadowMaterial, Vector3, WebGLRenderer,
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { BattleGraphics } from '../game/battleGraphics';
 import { Fighter3D, type Fighter3DOpts } from './Fighter3D';
 import { Fx } from './fx';
 import { applyWarmTavernLighting, woodSurfaceTexture } from './warmLighting';
@@ -47,14 +48,18 @@ export class Arena3D {
   private freeze = 0;
   private lag = 0;
   private clock = 0;
-  private readonly sun: DirectionalLight;
   private readonly disposables: Array<{ dispose(): void }> = [];
 
-  constructor(readonly canvas: HTMLCanvasElement, private readonly width: number, private readonly height: number, wood: HTMLImageElement) {
-    this.renderer = new WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(1);
+  constructor(
+    canvas: HTMLCanvasElement, private readonly width: number, private readonly height: number,
+    wood: HTMLImageElement, graphics: Readonly<BattleGraphics>,
+  ) {
+    this.renderer = new WebGLRenderer({
+      canvas, antialias: graphics.antialias, preserveDrawingBuffer: true, powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(graphics.resolution / 100);
     this.renderer.setSize(width, height, false);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = graphics.shadows;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.scene.background = new Color(BG);
     this.scene.fog = new Fog(BG, 48, 120);
@@ -73,36 +78,36 @@ export class Arena3D {
     this.scene.environmentIntensity = ENV_INTENSITY;
     this.disposables.push(env);
 
-    this.sun = applyWarmTavernLighting(this.scene);
-    this.sun.position.set(-14, 26, 18);
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.bias = -0.0004;
-    this.sun.shadow.normalBias = 0.03;
-    const cam = this.sun.shadow.camera;
-    cam.left = -30;
-    cam.right = 30;
-    cam.top = 18;
-    cam.bottom = -18;
-    cam.near = 1;
-    cam.far = 90;
-    this.scene.add(this.sun, this.sun.target);
+    const sun = applyWarmTavernLighting(this.scene);
+    sun.position.set(-14, 26, 18);
+    this.scene.add(sun, sun.target);
+
     const surface = woodSurfaceTexture(wood);
     const floor = new Mesh(new PlaneGeometry(92, 52), new MeshBasicMaterial({ color: 0xa89b90, map: surface }));
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, 0, -4);
-    const shadow = new Mesh(floor.geometry, new ShadowMaterial({ opacity: 0.42, depthWrite: false }));
-    shadow.position.copy(floor.position);
-    shadow.position.y = 0.002;
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.receiveShadow = true;
-    this.scene.add(floor, shadow);
+    this.scene.add(floor);
+    if (graphics.shadows) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.bias = -0.0004;
+      sun.shadow.normalBias = 0.03;
+      Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 18, bottom: -18, near: 1, far: 90 });
+      const shadow = new Mesh(floor.geometry, new ShadowMaterial({ opacity: 0.42, depthWrite: false }));
+      shadow.position.copy(floor.position);
+      shadow.position.y = 0.002;
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.receiveShadow = true;
+      this.scene.add(shadow);
+      this.disposables.push(sun.shadow, shadow.material);
+    }
+
     const ringMat = new MeshBasicMaterial({ color: 0xe2ad50, transparent: true, opacity: 0.30, depthWrite: false });
     const ring = new Mesh(new RingGeometry(GAP / 2 - 0.12, GAP / 2, 64), ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.02;
     this.scene.add(ring);
-    this.disposables.push(surface, floor.geometry, floor.material, shadow.material, ring.geometry, ringMat);
+    this.disposables.push(surface, floor.geometry, floor.material, ring.geometry, ringMat);
 
     this.fx = new Fx(this.scene);
   }

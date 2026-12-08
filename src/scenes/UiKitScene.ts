@@ -19,6 +19,7 @@ import { rucksackPanel, rucksackWidget } from '../ui/RucksackPanel';
 import { VariantChip } from '../ui/VariantChip';
 import { versusMark } from '../ui/VersusMark';
 import { defaultBattleTestFighters } from '../game/battleTestSetup';
+import { DEFAULT_BATTLE_GRAPHICS } from '../game/battleGraphics';
 import type Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { SCENE, type CharactersSceneData, type OpponentSceneData } from './keys';
@@ -38,6 +39,7 @@ import { BattleResultModal } from '../ui/BattleResultModal';
 import { battleLootBags } from '../ui/BattleLootBags';
 import { BLUEPRINT_TILE_W, BlueprintTile } from '../ui/BlueprintTile';
 import { fillCharacterInfo } from '../ui/CharacterInfo';
+import { graphicsSettings, graphicsSettingsButton } from '../ui/GraphicsSettings';
 import { FONT } from '../ui/fonts';
 import { createItemIcon } from '../ui/ItemIcon';
 import { fillItemInfo } from '../ui/itemInfo';
@@ -410,8 +412,11 @@ export class UiKitScene extends BaseScene {
       preview(card.innerW - half / 2, 23, 'Вход в PvP', () => pvpEntryDialog(this, () => {})),
       preview(card.innerW - half / 2, 76, 'Выход из PvP', () => pvpExitDialog(this, async () => true)),
     ]);
-    this.previewButton(card, 129, 'Лог боя', () => this.showDemoLog());
-    this.previewButton(card, 182, 'Пауза', () => this.showDemoPause());
+    card.content.add([
+      graphicsSettingsButton(this, card.innerW / 2, 129, () => graphicsSettings(this, DEFAULT_BATTLE_GRAPHICS, () => {})),
+      preview(half / 2, 182, 'Лог боя', () => this.showDemoLog()),
+      preview(card.innerW - half / 2, 182, 'Пауза', () => this.showDemoPause()),
+    ]);
     this.previewButton(card, 235, 'Настройки тестового бойца', () => {
       editBattleTestFighter(this, defaultBattleTestFighters().enemy, () => {});
     });
@@ -767,11 +772,9 @@ export class UiKitScene extends BaseScene {
 
   private showDemoPause() {
     let speed = 1;
-    let mode = '3D';
     battlePause(this, {
-      summary: 'Ход 3 · seed 1', speed: 'Скорость ×1', mode: 'Бой: 3D',
+      summary: 'Ход 3 · seed 1', speed: 'Скорость ×1',
       onSpeed: () => { speed = speed === 1 ? 2 : 1; return `Скорость ×${speed}`; },
-      onMode: () => { mode = mode === '3D' ? '2D' : '3D'; return `Бой: ${mode}`; },
       onSurrender: () => this.battleResult(false), onLeave: () => {},
     });
   }

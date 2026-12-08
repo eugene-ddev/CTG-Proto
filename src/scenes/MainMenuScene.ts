@@ -5,9 +5,11 @@ import { itemOf } from '../core/character';
 import { getBlueprint, getItem, hasBlueprint, itemModel } from '../data/catalog';
 import type { CharacterBlueprint } from '../data/types';
 import { store } from '../game/store';
+import { battleGraphics, saveBattleGraphics } from '../game/battleGraphics';
 import { SCENE, type OpponentSceneData } from './keys';
 import { Button } from '../ui/Button';
 import { fullscreenButton } from '../ui/IconControls';
+import { graphicsSettings, graphicsSettingsButton } from '../ui/GraphicsSettings';
 import { arenaSeriesPicker } from '../ui/ArenaSeriesPicker';
 import { fighterName } from '../ui/FighterName';
 import { lobbyMedallions } from '../ui/Medallion';
@@ -37,6 +39,7 @@ export class MainMenuScene extends BaseScene {
       kicker: `Прототип · Версия ${__APP_VERSION__}${net.playerName ? ` · Игрок ${net.playerName}` : ''}`,
     });
     if (showFullscreenControl()) fullscreenButton(this, GAME_W - 35, 46);
+    graphicsSettingsButton(this, GAME_W - 146, 46, () => graphicsSettings(this, battleGraphics(), saveBattleGraphics));
 
     lobbyMedallions(this, {
       character: () => this.openTab('characters'),
