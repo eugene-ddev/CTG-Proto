@@ -37,9 +37,9 @@ export class Medallion extends Phaser.GameObjects.Container {
 /** Боковая навигация в лобби. */
 export function lobbyMedallions(scene: Phaser.Scene, open: Record<MedallionIcon, () => void>) {
   const rows = [
-    [['Персонаж', 'character'], ['Настройки', 'settings']],
-    [['Чертежи', 'blueprint'], ['Инвентарь', 'inventory']],
-    [['Рейтинг', 'rating'], ['Журнал', 'journal']],
+    [['Персонаж', 'character'], ['Рейтинг', 'rating']],
+    [['Инвентарь', 'inventory'], ['Журнал', 'journal']],
+    [['Чертежи', 'blueprint'], ['Настройки', 'settings']],
   ] as const;
   const columns = [174, GAME_W - 174];
   const firstY = 230;
