@@ -11,7 +11,7 @@ import { panel } from './Panel';
 import { panelHeading } from './PanelHeading';
 import { Slot } from './Slot';
 import { text } from './text';
-import { WOOD_COLOR as COLOR } from './theme';
+import { WOOD_COLOR as COLOR, surfacePalette, type ContentSurface } from './theme';
 import { attachTooltip, Tooltip, type TooltipContent } from './Tooltip';
 import { withUpgrade } from './upgradeTip';
 
@@ -101,14 +101,15 @@ export function rucksackEquipmentRow(
   return row;
 }
 
-export function rucksackDetails(scene: Phaser.Scene, w: number, item: Item, level: number, used: number, capacity: number) {
-  const fill = scene.add.graphics().fillStyle(0x7d542d, 0.3).fillRect(0, 247, w, 6);
-  if (used && capacity) fill.fillStyle(0x8e532b).fillRect(0, 247, w * used / capacity, 6);
+export function rucksackDetails(scene: Phaser.Scene, w: number, item: Item, used: number, capacity: number, surface?: ContentSurface) {
+  const palette = surfacePalette(scene, surface);
+  const fill = scene.add.graphics().fillStyle(palette.divider, 0.35).fillRect(0, 247, w, 6);
+  if (used && capacity) fill.fillStyle(palette.dark ? 0xe6bc89 : 0x8e532b).fillRect(0, 247, w * used / capacity, 6);
   return [
     scene.add.container(w / 2, 128, [createItemIcon(scene, item, 116)]),
-    text(scene, 0, 48, `УРОВЕНЬ ${level}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }),
-    text(scene, 0, 211, 'Занято ячеек', { size: 16 }),
-    text(scene, w, 208, `${used} / ${capacity}`, { kind: 'mono', size: 21, weight: 700 }).setOrigin(1, 0),
+    text(scene, 0, 48, item.name, { size: 15, weight: 700, surface }),
+    text(scene, 0, 211, 'Занято ячеек', { size: 16, surface }),
+    text(scene, w, 208, `${used} / ${capacity}`, { kind: 'mono', size: 21, weight: 700, surface }).setOrigin(1, 0),
     fill,
   ];
 }

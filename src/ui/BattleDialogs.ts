@@ -5,12 +5,19 @@ import { ScrollArea } from './ScrollArea';
 import { text } from './text';
 import { WOOD_COLOR as COLOR } from './theme';
 
-export function battleLog(scene: Phaser.Scene, lines: readonly string[], onClose?: () => void) {
+export function battleLog(scene: Phaser.Scene, lines: readonly string[], onClose?: () => void, highlighted?: ReadonlySet<number>) {
   const m = new Modal(scene, { title: 'Лог боя', width: 720, height: 520, onClose });
   const { content, innerW, innerH } = m.card;
   const log = new ScrollArea(scene, 0, 0, innerW - 15, innerH - 58);
   content.add(log);
-  log.layout(log.addLines(0, 0, lines.join('\n'), { size: 15, wrap: log.w, lineGap: 3 }));
+  const style = { size: 15, wrap: log.w, lineGap: 3 };
+  if (highlighted?.size) {
+    let y = 0;
+    lines.forEach((line, i) => {
+      y += log.addLines(0, y, line, highlighted.has(i) ? { ...style, weight: 700, color: COLOR.win } : style);
+    });
+    log.layout(y);
+  } else log.layout(log.addLines(0, 0, lines.join('\n'), style));
   log.scrollTo(Infinity);
   content.add(new Button(scene, innerW / 2, innerH - 20, 'Закрыть', {
     variant: 'beige', width: 184, height: 44, size: 17, onClick: () => m.close(),

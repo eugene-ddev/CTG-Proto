@@ -34,7 +34,7 @@ MATERIAL_COLOR = {
     'e920a1f38fcc271438b34fe2c71be785': '#f2f2f2',  # TriangleTransparentIcon — стекло
 }
 MATERIAL_ALPHA = {'316c64e8394a52f44950fb12b2095734': 0.7, 'e920a1f38fcc271438b34fe2c71be785': 0.7}
-# префаб зелья → стата: цвет флакона = цвет куба статы
+# префаб зелья → характеристика: цвет флакона = цвет куба характеристики
 POTION_PREFAB_STAT = {'Black': 'Armor', 'Red': 'Strength', 'Yellow': 'Dexterity', 'Blue': 'Intelligence', 'Green': 'Stamina', 'Orange': 'Luck'}
 STAT = ['Armor', 'Strength', 'Dexterity', 'Intelligence', 'Stamina', 'Luck']  # CharacterBlockType
 
@@ -51,7 +51,7 @@ PREFABS = {
     'Rucksack': ('bp-rucksack', 'bag', 'rucksack'),
 }
 # масштаб корня префаба предмета (Prefabs/Equipment/**): у оружия 1, у щита 0.5
-# категория и очки стат — из бэкенда (CTG-Backend/src/entities/Blueprints): statsPoints / кубов = очков за куб
+# категория и очки характеристик — из бэкенда (CTG-Backend/src/entities/Blueprints): statsPoints / кубов = очков за куб
 CHARACTERS = [
     ('bp-lobster', 'Лобстер', 'lobsterBlueprint.json', 3, 40),
     ('bp-waran', 'Варан', 'waranBlueprintNew.json', 1, 30),
@@ -75,7 +75,7 @@ PATTERN = {
 # Ударов за одно использование (стамина и кулдаун — один раз): кинжал бьёт дважды за ход.
 HITS = {'rustyDagger': 3}
 # Баланс прототипа поверх Unity (battle-rework, этапы 4–5 и 0.0.40; подобрано автопоиском по симулятору `npm run sim`):
-# оружие в обеих руках (у лобстера две руки, боты берут оружие в обе), сборки с 10/14/18 кубами главной статы;
+# оружие в обеих руках (у лобстера две руки, боты берут оружие в обе), сборки с 10/14/18 кубами главной характеристики;
 # у каждого оружия есть, кого оно бьёт и кому проигрывает.
 BALANCE = {
     # 0.0.72: прочность куба 10 → 100, весь урон ×10. 0.0.73: остаток у precise — вглубь столбика; копьё и нож вне
@@ -104,7 +104,7 @@ GEMS = [  # id, название, описание, эффект, вариант
     ('iceGem', 'Камень льда', 'Накладывает заморозку', 'freeze', 'Лёд', '#1182ee'),
     ('poisonGem', 'Камень яда', 'Накладывает яд', 'poison', 'Яд', '#05e716'),
 ]
-# цвет жидкости зелья = цвет куба статы (материалы Cube*Material)
+# цвет жидкости зелья = цвет куба характеристики (материалы Cube*Material)
 STAT_NOM = {'Armor': 'Броня', 'Strength': 'Сила', 'Dexterity': 'Ловкость', 'Intelligence': 'Интеллект', 'Stamina': 'Выносливость', 'Luck': 'Удача'}
 STAT_TINT = {'Armor': '#4a4a4a', 'Strength': '#d6090c', 'Dexterity': '#fec903', 'Intelligence': '#1182ee', 'Stamina': '#05e716', 'Luck': '#ff7000'}
 BAGS = {
@@ -224,14 +224,13 @@ def main():
         blueprints.append(dict(id=extra['bp'], kind='bag', name=extra['name'], itemId=extra['id'],
                                blocks=models.bag_blocks(extra['id'])))
 
-    # Зелья: два чертежа — малый и большой флакон. Стата (цвет жидкости) выбирается при крафте,
-    # каждая стата — отдельный предмет. Геометрия — с красного флакона, жидкость помечена tinted.
+    # Характеристика (цвет жидкости) выбирается при сборке, каждая характеристика — отдельный предмет.
     LIQUID = {'#d6090c'}
-    for tier, title, amount, blocks_title in (('Vial', 'Малый флакон', 3, 'малый'), ('Flask', 'Большой флакон', 5, 'большой')):
+    for tier, title, amount in (('Vial', 'Пузырек', 3), ('Flask', 'Флакон', 5), ('Bottle', 'Склянка', 8)):
         bp_id = f'bp-potion-{tier.lower()}'
-        blocks = item_blocks(potions_geo[f'RedRestore{tier}'])
+        blocks = models.potion_bottle() if tier == 'Bottle' else item_blocks(potions_geo[f'RedRestore{tier}'])
         for b in blocks:
-            if b['color'] in LIQUID:
+            if b.get('color') in LIQUID:
                 del b['color']
                 b['tinted'] = True
         variants = []
@@ -239,10 +238,10 @@ def main():
             item_id = f'restore{stat}{tier}'
             assert POTION_PREFAB_STAT[color] == stat
             items.append(dict(id=item_id, kind='potion', name=f'{title} {gen}',
-                              description=f'Восстанавливает {amount} разбит{"ый куб" if amount == 1 else "ых куба"} {gen}',
-                              restoreStat=stat, restoreAmount=amount, maxStack=10, tint=STAT_TINT[stat], blueprintId=bp_id))
+                              description=f'Восстанавливает до {amount} разбитых кубов {gen}',
+                              restoreStat=stat, restoreAmount=amount, maxStack=5, tint=STAT_TINT[stat], blueprintId=bp_id))
             variants.append(dict(key=stat, label=STAT_NOM[stat], itemId=item_id, tint=STAT_TINT[stat]))
-        blueprints.append(dict(id=bp_id, kind='potion', name=title, variantLabel='Стата', restoreAmount=amount, variants=variants, blocks=blocks))
+        blueprints.append(dict(id=bp_id, kind='potion', name=title, variantLabel='Характеристика', restoreAmount=amount, variants=variants, blocks=blocks))
 
     gem_blocks = item_blocks(items_geo['FireGem'])
     for b in gem_blocks:

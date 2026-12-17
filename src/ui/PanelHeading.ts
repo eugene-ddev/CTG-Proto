@@ -4,20 +4,21 @@ import { INFO_ICON_BUTTON_SIZE, outlinedInfoIconButton } from './IconControls';
 import { Modal } from './Modal';
 import { ScrollArea } from './ScrollArea';
 import { text } from './text';
-import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
+import { COLOR, WOOD_COLOR, surfacePalette, usesWoodTheme, type ContentSurface } from './theme';
 
 const INFO_GAP = 8;
 
 interface PanelHeadingOpts {
   align?: 'left' | 'center';
-  surface?: 'parchment' | 'dark';
+  surface?: ContentSurface | 'dark';
   compact?: boolean;
   width?: number;
   info?: string;
+  infoHeight?: number;
 }
 
-function showInformation(scene: Phaser.Scene, title: string, note: string) {
-  const modal = new Modal(scene, { title, width: 540, height: 270 });
+function showInformation(scene: Phaser.Scene, title: string, note: string, height = 270) {
+  const modal = new Modal(scene, { title, width: 540, height });
   const { content, innerW, innerH } = modal.card;
   const copy = new ScrollArea(scene, 0, 0, innerW - 16, innerH - 52);
   content.add([copy, new Button(scene, innerW / 2, innerH - 20, 'Закрыть', {
@@ -31,11 +32,12 @@ export function panelHeading(scene: Phaser.Scene, x: number, y: number, title: s
   const wood = usesWoodTheme(scene);
   const palette = wood ? WOOD_COLOR : COLOR;
   const dark = opts.surface === 'dark';
+  const content = surfacePalette(scene, opts.surface === 'arena' ? 'arena' : 'parchment');
   const label = text(scene, 0, 0, title.toUpperCase(), {
     kind: wood ? 'body' : 'display',
     size: opts.compact ? 17 : wood ? 21 : 24,
     weight: wood ? 700 : undefined,
-    color: dark ? palette.title : palette.ink,
+    color: dark ? palette.title : content.ink,
   }).setOrigin(0, 0.5);
   const extra = opts.info ? INFO_ICON_BUTTON_SIZE + INFO_GAP : 0;
   if (opts.width !== undefined && label.width + extra > opts.width) {
@@ -46,7 +48,7 @@ export function panelHeading(scene: Phaser.Scene, x: number, y: number, title: s
   const note = opts.info;
   if (note) {
     group.add(outlinedInfoIconButton(scene, start + label.displayWidth + INFO_GAP + INFO_ICON_BUTTON_SIZE / 2, 0,
-      dark ? 'light' : 'dark', () => showInformation(scene, title, note)));
+      dark ? 'light' : content.iconTone, () => showInformation(scene, title, note, opts.infoHeight)));
   }
   return group;
 }

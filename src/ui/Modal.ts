@@ -1,9 +1,10 @@
 import Phaser from 'phaser';
 import { Card, FRAMED_CARD_PADDING } from './Panel';
-import { DEPTH, GAME_W, GAME_H } from './theme';
+import { DEPTH, GAME_W, GAME_H, SCREEN_CONTENT_BOTTOM } from './theme';
 import { Tooltip } from './Tooltip';
 import { isDragRelease } from './dragGuard';
 import { closeIconButton, type CloseButtonStyle } from './CloseIconButton';
+import { viewportLeft, watchViewport } from './viewport';
 
 const SCREEN_MARGIN = 8;
 const CLOSE_SIZE = 38;
@@ -17,6 +18,7 @@ export interface ModalOpts {
   onClose?: () => void;
   /** false — закрыть можно только кнопками внутри: без крестика, клика мимо и ESC. */
   closable?: boolean;
+  showCloseIcon?: boolean;
   closeStyle?: CloseButtonStyle;
 }
 
@@ -31,12 +33,14 @@ export class Modal extends Phaser.GameObjects.Container {
     const w = (opts.width ?? 520) + paddingGrowth;
     const h = Math.min(GAME_H - 2 * SCREEN_MARGIN, (opts.height ?? 360) + paddingGrowth);
     const closable = opts.closable !== false;
-    const minTop = SCREEN_MARGIN + (closable ? CLOSE_SIZE + CLOSE_GAP : 0);
-    const scale = Math.min(1, (GAME_H - minTop - SCREEN_MARGIN) / h);
+    const showCloseIcon = closable && opts.showCloseIcon !== false;
+    const minTop = SCREEN_MARGIN + (showCloseIcon ? CLOSE_SIZE + CLOSE_GAP : 0);
+    const scale = Math.min(1, (SCREEN_CONTENT_BOTTOM - minTop) / h);
     const cardWidth = w * scale;
     const cardX = (GAME_W - cardWidth) / 2;
-    const cardY = Math.max(minTop, (GAME_H - h * scale) / 2);
+    const cardY = Phaser.Math.Clamp((GAME_H - h * scale) / 2, minTop, SCREEN_CONTENT_BOTTOM - h * scale);
     const dim = scene.add.rectangle(0, 0, GAME_W, GAME_H, 0x000000, 0.6).setOrigin(0).setInteractive();
+    watchViewport(scene, () => dim.setX(viewportLeft(scene)).setSize(scene.scale.width, GAME_H), dim);
     // клик мимо окна закрывает его: нажатие и отпускание — оба на затемнении (не конец жеста)
     let downOnDim = false;
     dim.on('pointerdown', () => (downOnDim = true));
@@ -49,7 +53,7 @@ export class Modal extends Phaser.GameObjects.Container {
     // само окно глотает клики, чтобы клик по пустому месту окна не считался кликом мимо
     this.card.addAt(scene.add.zone(0, 0, w, h).setOrigin(0).setInteractive(), 0);
     this.add([dim, this.card]);
-    if (closable) {
+    if (showCloseIcon) {
       const x = cardX + cardWidth - CLOSE_SIZE / 2;
       const y = cardY - CLOSE_GAP - CLOSE_SIZE / 2;
       this.add(closeIconButton(scene, x, y, CLOSE_SIZE, opts.closeStyle ?? 'parchment', () => this.close(), 1));

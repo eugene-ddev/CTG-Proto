@@ -92,7 +92,7 @@ export function editBattleTestFighter(scene: Phaser.Scene, setup: BattleTestFigh
   function drawFocus() {
     focusPanel.removeAll(true);
     heading(focusPanel, 0, 'Фокус атаки');
-    heading(focusPanel, 21, 'Нажми на стату, чтобы поставить её первой.');
+    heading(focusPanel, 21, 'Нажми на характеристику, чтобы поставить её первой.');
     choices(focusPanel, 57, innerW - statsX, 3, draft.target, (stat) => `${draft.target.indexOf(stat) + 1}. ${STAT_LABEL[stat]}`,
       (stat) => stat === draft.target[0], (stat) => {
         draft.target = [stat, ...draft.target.filter((s) => s !== stat)];

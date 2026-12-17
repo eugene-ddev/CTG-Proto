@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { FONT } from './fonts';
-import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
+import { surfacePalette, usesWoodTheme, type ContentSurface } from './theme';
 
 type Kind = 'display' | 'body' | 'mono';
 
@@ -12,6 +12,7 @@ export interface TextOpts {
   align?: 'left' | 'center' | 'right';
   wrap?: number;
   letterSpacing?: number;
+  surface?: ContentSurface;
 }
 
 /** Текст с чёткой отрисовкой при масштабировании канваса. */
@@ -22,7 +23,7 @@ export function text(scene: Phaser.Scene, x: number, y: number, value: string, o
     fontFamily: wood && kind !== 'display' ? FONT.woodUi : FONT[kind],
     fontSize: `${opts.size ?? 16}px`,
     fontStyle: opts.weight ? String(opts.weight) : undefined,
-    color: opts.color ?? (wood ? WOOD_COLOR : COLOR).ink,
+    color: opts.color ?? surfacePalette(scene, opts.surface).ink,
     align: opts.align ?? 'left',
     wordWrap: opts.wrap ? { width: opts.wrap, useAdvancedWrap: true } : undefined,
   });

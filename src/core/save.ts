@@ -39,7 +39,8 @@ export function loadState(storage: KeyValueStorage | null, fresh: PlayerState): 
     const data = JSON.parse(raw) as Partial<PlayerState>;
     // старые версии принимаются — их подтягивает migrate (store.ts); из будущего — нет
     if (typeof data !== 'object' || data === null || typeof data.version !== 'number' || data.version < 1 || data.version > STATE_VERSION) return null;
-    return { ...fresh, ...data };
+    const { onboarding: _newAccountOffer, ...defaults } = fresh;
+    return { ...defaults, ...data };
   } catch {
     return null;
   }

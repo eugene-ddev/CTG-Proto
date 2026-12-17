@@ -2,16 +2,17 @@ import Phaser from 'phaser';
 import { isDragRelease, setDragging } from './dragGuard';
 import { panel, dottedLine } from './Panel';
 import { text } from './text';
-import { COLOR, DEPTH, GAME_W, GAME_H, WOOD_COLOR, usesWoodTheme } from './theme';
+import { COLOR, DEPTH, GAME_W, SCREEN_CONTENT_BOTTOM, WOOD_COLOR, usesWoodTheme } from './theme';
 import { createSpreadView } from './SpreadView';
 import { createItemIcon } from './ItemIcon';
 import { PATTERN_LABEL } from '../data/labels';
 import type { Item, WeaponPattern, WeaponPerk } from '../data/types';
+import { viewportLeft } from './viewport';
 
 export interface TooltipContent {
   title?: string;
-  /** Строки «метка — значение», как в «Статах слота». */
-  rows?: Array<[label: string, value: string, color?: string]>;
+  /** Строки «метка — значение», как в «Характеристиках слота». */
+  rows?: Array<[label: string, value: string, color?: string, icon?: Item]>;
   note?: string;
   /** Подробности под зажатым Alt (у оружия — прокачка). Есть — внизу подсказка «Alt — …». */
   alt?: TooltipContent;
@@ -46,7 +47,7 @@ if (typeof window !== 'undefined') {
 /** Одна всплывашка на сцену, следует за курсором. */
 export class Tooltip {
   private root: Phaser.GameObjects.Container;
-  private last: { content: TooltipContent; x: number; y: number } | null = null;
+  private last: { target: Phaser.GameObjects.GameObject; content: TooltipContent; x: number; y: number } | null = null;
 
   static for(scene: Phaser.Scene): Tooltip {
     let t = registry.get(scene);
@@ -55,7 +56,10 @@ export class Tooltip {
       t = tip;
       registry.set(scene, tip);
       live.add(tip);
+      const checkTarget = () => tip.checkTarget();
+      scene.events.on(Phaser.Scenes.Events.POST_UPDATE, checkTarget);
       scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+        scene.events.off(Phaser.Scenes.Events.POST_UPDATE, checkTarget);
         registry.delete(scene);
         live.delete(tip);
       });
@@ -67,13 +71,21 @@ export class Tooltip {
     this.root = scene.add.container(0, 0).setDepth(DEPTH.tooltip).setVisible(false);
   }
 
-  /** Перерисовать открытый тултип (зажали / отпустили Alt). */
-  refresh() {
-    if (this.last && this.root.visible && this.root.active) this.show(this.last.content, this.last.x, this.last.y);
+  private checkTarget() {
+    if (this.last && !canShowTooltip(this.last.target)) this.hide();
   }
 
-  show(base: TooltipContent, x: number, y: number) {
-    this.last = { content: base, x, y };
+  /** Перерисовать открытый тултип (зажали / отпустили Alt). */
+  refresh() {
+    this.checkTarget();
+    if (this.last && this.root.visible && this.root.active) {
+      const { target, content, x, y } = this.last;
+      this.show(target, content, x, y);
+    }
+  }
+
+  show(target: Phaser.GameObjects.GameObject, base: TooltipContent, x: number, y: number) {
+    this.last = { target, content: base, x, y };
     const content = altHeld && base.alt ? base.alt : base;
     const altHint = base.alt ? (content === base ? `Зажми Alt — ${base.altLabel ?? 'подробнее'}` : null) : null;
     this.root.removeAll(true);
@@ -92,11 +104,16 @@ export class Tooltip {
       items.push(title);
       cy += wood ? title.height + 10 : 28;
     }
-    for (const [label, value, color] of content.rows ?? []) {
-      const l = text(s, pad, cy, label.toUpperCase(), { size: 13, color: palette.inkQuiet });
+    for (const [label, value, color, icon] of content.rows ?? []) {
+      const labelX = icon ? pad + 25 : pad;
+      if (icon) {
+        const view = createItemIcon(s, icon, 23);
+        items.push(view.setPosition(pad + 10, cy + 8));
+      }
+      const l = text(s, labelX, cy, label.toUpperCase(), { size: 13, color: palette.inkQuiet });
       items.push(l);
       const v = text(s, WIDTH - pad, cy - 1, value, { kind: 'mono', size: 14, color: color ?? palette.ink }).setOrigin(1, 0);
-      if (v.width > WIDTH - pad * 2 - l.width - 12) {
+      if (v.width > WIDTH - pad - labelX - l.width - 12) {
         // длинное значение не влезает справа от метки — переносим под неё, по ширине тултипа
         v.setOrigin(0, 0).setPosition(pad, cy + 18).setWordWrapWidth(WIDTH - pad * 2, true).setLineSpacing(2);
         cy += 18 + v.height + 2;
@@ -127,7 +144,7 @@ export class Tooltip {
       const color = lv.on ? palette.ink : LEVEL_PALE;
       if ('icon' in lv) {
         const size = 44;
-        const icon = createItemIcon(s, lv.icon, size) as Phaser.GameObjects.Container;
+        const icon = createItemIcon(s, lv.icon, size);
         items.push(icon.setPosition(pad + size / 2, cy + size / 2).setAlpha(lv.on ? 1 : 0.65));
         const left = pad + size + 10;
         items.push(text(s, left, cy, lv.label, { size: 14, weight: 700, color }));
@@ -160,12 +177,13 @@ export class Tooltip {
     this.root.add([panel(s, 0, 0, WIDTH, h, 'light'), ...items]);
 
     // справа-снизу от курсора, но не за краем экрана
-    const px = x + 18 + WIDTH > GAME_W ? x - 18 - WIDTH : x + 18;
-    const py = Math.min(y + 18, GAME_H - h - 8);
+    const px = x + 18 + WIDTH > GAME_W - viewportLeft(s) ? x - 18 - WIDTH : x + 18;
+    const py = Math.min(y + 18, SCREEN_CONTENT_BOTTOM - h);
     this.root.setPosition(px, Math.max(8, py)).setVisible(true);
   }
 
-  hide() {
+  hide(target?: Phaser.GameObjects.GameObject) {
+    if (target && this.last?.target !== target) return;
     this.last = null;
     this.root.setVisible(false);
   }
@@ -173,6 +191,14 @@ export class Tooltip {
 
 const TOUCH_HOLD_MS = 500;
 const TOUCH_MOVE_PX = 14;
+
+function canShowTooltip(target: Phaser.GameObjects.GameObject): boolean {
+  if (!target.input?.enabled) return false;
+  for (let object: Phaser.GameObjects.GameObject | null = target; object; object = object.parentContainer) {
+    if ('visible' in object && !object.visible) return false;
+  }
+  return true;
+}
 
 /** На мыши — по наведению, на тачскрине — по удержанию. null — не показывать. */
 export function attachTooltip(target: Phaser.GameObjects.GameObject, content: () => TooltipContent | null) {
@@ -188,24 +214,30 @@ export function attachTooltip(target: Phaser.GameObjects.GameObject, content: ()
     cancelTimer();
     press = null;
   };
+  const hide = () => registry.get(scene)?.hide(target);
+  const showAt = (p: Phaser.Input.Pointer, c: TooltipContent) => {
+    const world = scene.cameras.main.getWorldPoint(p.x, p.y);
+    Tooltip.for(scene).show(target, c, world.x, world.y);
+  };
   const show = (p: Phaser.Input.Pointer) => {
-    if (isDragRelease(scene)) return; // идёт перетаскивание — без всплывашек
+    if (!canShowTooltip(target) || isDragRelease(scene)) return;
     const c = content();
-    if (c) Tooltip.for(scene).show(c, p.x, p.y);
+    if (c) showAt(p, c);
+    else hide();
   };
   const down = (p: Phaser.Input.Pointer) => {
     if (!p.wasTouch || press) return;
-    Tooltip.for(scene).hide();
+    registry.get(scene)?.hide();
     press = { id: p.id, x: p.x, y: p.y, shown: false };
     timer = scene.time.delayedCall(TOUCH_HOLD_MS, () => {
       timer = undefined;
-      if (!press || press.id !== p.id || !p.isDown || isDragRelease(scene)) return cancelPress();
+      if (!press || press.id !== p.id || !p.isDown || !canShowTooltip(target) || isDragRelease(scene)) return cancelPress();
       const c = content();
       if (!c) return cancelPress();
       press.shown = true;
       // Все клики в UI проверяют dragGuard: отпускание после чтения подсказки действие не выполняет.
       setDragging(scene, true);
-      Tooltip.for(scene).show(c, p.x, p.y);
+      showAt(p, c);
     });
   };
   const move = (p: Phaser.Input.Pointer) => {
@@ -214,7 +246,7 @@ export function attachTooltip(target: Phaser.GameObjects.GameObject, content: ()
     if (Math.hypot(p.x - press.x, p.y - press.y) > TOUCH_MOVE_PX) cancelPress();
   };
   const out = (p: Phaser.Input.Pointer) => {
-    if (!p.wasTouch) return Tooltip.for(scene).hide();
+    if (!p.wasTouch) return hide();
     if (press && p.id === press.id && !press.shown) cancelPress();
   };
   const release = (p: Phaser.Input.Pointer) => {
@@ -222,11 +254,12 @@ export function attachTooltip(target: Phaser.GameObjects.GameObject, content: ()
     const shown = press.shown;
     cancelPress();
     if (!shown) return;
-    Tooltip.for(scene).hide();
+    hide();
     // GameObject pointerup идёт раньше глобального: клик уже подавлен. Снимаем флаг после всех его обработчиков.
     scene.time.delayedCall(0, () => setDragging(scene, false));
   };
   const dragstart = () => {
+    hide();
     if (press && !press.shown) cancelPress();
   };
 
@@ -242,9 +275,7 @@ export function attachTooltip(target: Phaser.GameObjects.GameObject, content: ()
     cancelPress();
     scene.input.off('pointerup', release);
     scene.input.off('pointerupoutside', release);
-    if (shown) {
-      Tooltip.for(scene).hide();
-      setDragging(scene, false);
-    }
+    hide();
+    if (shown) setDragging(scene, false);
   });
 }

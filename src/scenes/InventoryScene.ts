@@ -1,3 +1,5 @@
+import { cubeEntries, type CubeAmounts } from '../data/cubes';
+import { kitUpgradeButton, openUpgradeDialog, weaponUpgradeButton } from '../ui/EquipmentUpgrade';
 import { disassemblyDialog } from '../ui/DisassemblyDialog';
 import { Modal } from '../ui/Modal';
 import { selectTextTab, textControl, textTab } from '../ui/TextControl';
@@ -5,26 +7,29 @@ import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { SCENE, type CharactersSceneData } from './keys';
 import { getBlueprint, getItem } from '../data/catalog';
-import { craftCost, disassemblyRefund, disassemblyRefundOf } from '../core/craft';
+import { itemRefundCubes, disassemblyCubesOf } from '../core/craft';
 import { itemDescription, itemRows } from '../data/labels';
 import { fillItemInfo } from '../ui/itemInfo';
 import { ScrollArea } from '../ui/ScrollArea';
 import type { Item, ItemKind } from '../data/types';
-import { cellInfo, gemInfo, upgradeInfo, type UpgradeTarget } from '../core/upgrade';
+import { cellInfo, JEWELER_ID, kitUpgradeInfo, upgradeInfo, type UpgradeTarget } from '../core/upgrade';
 import { openGemPicker } from '../ui/GemPicker';
 import { withUpgrade } from '../ui/upgradeTip';
 import type { InventoryEntry, PlayerState } from '../core/state';
 import { enableSlotDrag } from '../ui/bagDrag';
 import { itemOf, type SlotRef } from '../core/character';
 import { store } from '../game/store';
+import { practiceFighter, practiceInventoryEntry, practiceModuleActive, practiceTrophyId } from '../core/onboardingPractice';
+import { practiceGuide, practiceRequest } from '../game/practiceGuide';
 import { Button } from '../ui/Button';
 import { createItemIcon } from '../ui/ItemIcon';
 import { Card, dottedLine } from '../ui/Panel';
 import { Pager } from '../ui/Pager';
 import { Slot } from '../ui/Slot';
 import { text } from '../ui/text';
-import { attachTooltip, Tooltip } from '../ui/Tooltip';
-import { COLOR } from '../ui/theme';
+import { GAME_W, SCREEN_CONTENT_BOTTOM, TAB_PANEL_TOP } from '../ui/theme';
+import { anchorToEdge } from '../ui/viewport';
+import { Tooltip } from '../ui/Tooltip';
 
 type Filter = 'all' | ItemKind;
 const FILTERS: Array<[Filter, string]> = [
@@ -32,6 +37,8 @@ const FILTERS: Array<[Filter, string]> = [
   ['weapon', 'Оружие'],
   ['artifact', 'Артефакты'],
   ['gem', 'Камни'],
+  ['potion', 'Зелья'],
+  ['bag', 'Рюкзаки'],
   ['resource', 'Ресурсы'],
 ];
 const FILTER_KEY = 'inventory.filter';
@@ -40,6 +47,12 @@ const ROWS = 4;
 const PER_PAGE = COLS * ROWS;
 const SLOT = 72;
 const ROW_GAP = 10;
+const PANEL_MARGIN = 40;
+const PANEL_GAP = 40;
+const PANEL_H = SCREEN_CONTENT_BOTTOM - TAB_PANEL_TOP;
+const DETAILS_W = 324;
+const DETAILS_X = GAME_W - PANEL_MARGIN - DETAILS_W;
+const FOOTER_INSET = 44;
 
 /** Чертёж предмета (для разборки). */
 const blueprintOf = (id: string) => {
@@ -74,6 +87,9 @@ export class InventoryScene extends BaseScene {
   private details!: Card;
   private detailBody!: Phaser.GameObjects.Container;
   private empty!: Phaser.GameObjects.Text;
+  private guide?: { destroy(): void };
+  private itemArea?: ScrollArea;
+  private inspectedUid?: string;
 
   constructor() {
     super(SCENE.inventory);
@@ -82,15 +98,19 @@ export class InventoryScene extends BaseScene {
   create() {
     this.tabs.clear();
     this.selected = null;
+    this.inspectedUid = undefined;
     this.multi = false;
     this.picked = new Set();
-    this.setupScreen({ title: 'Инвентарь', subtitle: 'Предметы и кубы', tab: 'inventory' });
+    this.setupScreen({ title: 'Инвентарь', tab: 'inventory' });
 
-    const list = new Card(this, 40, 146, 860, 560, { title: 'Предметы', aside: 'Кубы' });
+    const list = new Card(this, PANEL_MARGIN, TAB_PANEL_TOP, DETAILS_X - PANEL_GAP - PANEL_MARGIN, PANEL_H, {
+      title: 'Предметы', aside: 'Кубы', transparent: true,
+    });
+    anchorToEdge(list, 'left', PANEL_MARGIN);
     this.bindCubes(list);
     let x = 0;
     for (const [f, label] of FILTERS) {
-      const t = textTab(this, x, 0, label, 19, () => this.setFilter(f));
+      const t = textTab(this, x, 0, label, 19, () => this.setFilter(f), this.contentSurface);
       list.content.add(t);
       this.tabs.set(f, t);
       x += t.width + 44;
@@ -98,30 +118,35 @@ export class InventoryScene extends BaseScene {
     this.columnStep = (list.innerW - SLOT) / (COLS - 1);
     this.grid = this.add.container(SLOT / 2, 44 + SLOT / 2);
     list.content.add(this.grid);
-    this.empty = text(this, list.innerW / 2, 200, '', { size: 16, color: COLOR.inkQuiet, align: 'center' }).setOrigin(0.5);
+    this.empty = text(this, list.innerW / 2, 200, '', { size: 16, color: this.screenPalette.inkQuiet, align: 'center' }).setOrigin(0.5);
     // свой порядок сбрасывается в «по типу и имени»
     const sortLink = textControl(this, list.innerW, 2, 'СОРТИРОВАТЬ', {
-      size: 13, color: COLOR.inkQuiet, letterSpacing: 1, hoverColor: COLOR.ink, onClick: () => store.act('sortInventory'),
+      size: 13, color: this.screenPalette.inkQuiet, letterSpacing: 1, hoverColor: this.screenPalette.ink, onClick: () => store.act('sortInventory'),
     }).setOrigin(1, 0);
     list.content.add(sortLink);
     list.content.add(this.empty);
-    this.pager = new Pager(this, list.innerW / 2, list.innerH - 22, (p) => this.setPage(p));
+    const footerY = list.innerH - FOOTER_INSET;
+    this.pager = new Pager(this, list.innerW / 2, footerY, (p) => this.setPage(p));
     list.content.add(this.pager);
     // колесо над карточкой предмета — её прокрутка, а не листание сетки
-    this.input.on('wheel', (p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => p.x < 905 && this.pager.flip(dy > 0 ? 1 : -1));
+    this.input.on('wheel', (p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => {
+      if (this.cameras.main.getWorldPoint(p.x, p.y).x < list.x + list.innerW) this.pager.flip(dy > 0 ? 1 : -1);
+    });
 
-    this.details = new Card(this, 916, 146, 324, 560, { title: 'Предмет' });
+    this.details = new Card(this, DETAILS_X, TAB_PANEL_TOP, DETAILS_W, PANEL_H, { title: 'Предмет', transparent: true });
+    anchorToEdge(this.details, 'right', PANEL_MARGIN);
     this.detailBody = this.add.container(0, 0);
     this.details.content.add(this.detailBody);
 
     // выбор нескольких предметов — разобрать разом
-    this.multiBtn = new Button(this, list.innerW - 110, list.innerH - 22, 'Выбрать несколько', {
+    this.multiBtn = new Button(this, list.innerW - 110, footerY, 'Выбрать несколько', {
       variant: 'beige', width: 220, height: 42, size: 16,
       onClick: () => this.setMulti(!this.multi),
     });
     list.content.add(this.multiBtn);
     this.input.keyboard?.on('keydown-ESC', () => this.multi && !this.children.list.some((c) => c instanceof Modal) && this.setMulti(false));
     this.filter = (this.registry.get(FILTER_KEY) as Filter | undefined) ?? 'all';
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { this.guide?.destroy(); this.guide = undefined; });
     this.watch((s) => this.render(s));
   }
 
@@ -144,11 +169,19 @@ export class InventoryScene extends BaseScene {
 
   private render(s: PlayerState) {
     Tooltip.for(this).hide();
+    const lesson = practiceModuleActive(s, 'inventory');
+    const trophy = lesson ? practiceInventoryEntry(s) : undefined;
+    const guided = lesson && s.onboarding?.hintsEnabled && !s.arenaRun;
+    if (guided && trophy) {
+      if (this.filter !== 'all' && this.filter !== getItem(trophy.itemId).kind) this.filter = 'all';
+      this.page = Math.floor(this.visible(s).findIndex(e => e.uid === trophy.uid) / PER_PAGE);
+      this.multi = false;
+    }
     for (const [f, t] of this.tabs) {
       const all = allEntries(s);
       const n = f === 'all' ? all.length : all.filter((e) => getItem(e.itemId).kind === f).length;
       t.setText(`${FILTERS.find(([k]) => k === f)![1]} ${n}`.toUpperCase());
-      selectTextTab(t, f === this.filter);
+      selectTextTab(t, f === this.filter, this.contentSurface);
     }
     // раскладка вкладок после смены текста
     let x = 0;
@@ -217,15 +250,55 @@ export class InventoryScene extends BaseScene {
     );
     this.empty.setVisible(!entries.length);
     this.renderDetails(s);
+    this.guide?.destroy();
+    this.guide = undefined;
+    const inspected = this.inspectedUid && s.inventory.find(e => e.uid === this.inspectedUid);
+    if (inspected && this.selected === inspected.uid && !s.arenaRun && s.onboarding?.hintsEnabled &&
+        s.onboarding.modules.inventory === 'completed' && practiceModuleActive(s, 'blueprints')) {
+      const nav = this.children.getByName('nav.blueprints') as Button;
+      this.guide = practiceGuide(this, 'blueprints', {
+        message: itemDescription(itemOf(inspected)), nextLabel: 'К чертежам', onNext: () => this.go(SCENE.blueprints),
+        targets: () => [nav.hit.getBounds(), ...(this.itemArea ? [this.itemArea.viewportBounds()] : [])],
+      });
+      return;
+    }
+    if (!guided) return;
+    if (!trophy) {
+      const fighter = practiceFighter(s);
+      if (!fighter || !practiceTrophyId(s)) {
+        this.guide = practiceGuide(this, 'inventory', {
+          message: 'Учебный трофей недоступен. Ты можешь перейти к чертежам.',
+          targets: () => [], passive: true, onNext: () => this.go(SCENE.blueprints), nextLabel: 'К чертежам',
+        });
+        return;
+      }
+      const tab = this.children.getByName('nav.characters') as Button;
+      this.guide = practiceGuide(this, 'inventory', {
+        message: 'Сначала переложи трофей из рюкзака бойца в общий инвентарь.',
+        targets: () => [tab.hit.getBounds()], onNext: () => this.go(SCENE.characters, { charUid: fighter.uid }), nextLabel: 'К бойцу',
+      });
+      return;
+    }
+    const slot = cells[pageEntries.findIndex(e => e.uid === trophy.uid)];
+    const opened = this.selected === trophy.uid;
+    this.guide = practiceGuide(this, 'inventory', {
+      panels: [{ id: 'inventory.grid', message: 'Здесь лежат общие предметы. Каждый боец может взять их в лобби.',
+        targets: () => [this.grid.getBounds()] }],
+      message: opened ? itemDescription(itemOf(trophy)) : `Открой карточку трофея «${itemOf(trophy).name}».`,
+      targets: opened ? () => this.itemArea ? [this.itemArea.viewportBounds()] : [] : () => [slot.hit.getBounds()],
+    });
   }
 
-  private confirmDisassembly(uid: string, name: string, refund: number) {
+  private confirmDisassembly(uid: string, name: string, refund: CubeAmounts) {
     disassemblyDialog(this, 'Разобрать?', `«${name}» разберётся на кубы.`, refund, () => store.act('disassembleItem', uid));
   }
 
   private select(uid: string) {
     const ev = this.input.activePointer.event as MouseEvent | undefined;
-    const mod = !!(ev && (ev.ctrlKey || ev.shiftKey || ev.metaKey));
+    const s = store.state;
+    const trophy = practiceModuleActive(s, 'inventory') ? practiceInventoryEntry(s) : undefined;
+    const guidedTrophy = !!s.onboarding?.hintsEnabled && trophy?.uid === uid && !s.arenaRun;
+    const mod = !guidedTrophy && !!(ev && (ev.ctrlKey || ev.shiftKey || ev.metaKey));
     if (mod && !this.multi) {
       this.multi = true;
       this.picked = new Set(this.selected ? [this.selected] : []);
@@ -234,7 +307,10 @@ export class InventoryScene extends BaseScene {
       if (this.picked.has(uid)) this.picked.delete(uid);
       else this.picked.add(uid);
     } else this.selected = uid;
+    const inspected = !this.multi && trophy?.uid === uid;
+    if (inspected) this.inspectedUid = uid;
     this.render(store.state);
+    if (inspected) void practiceRequest(this, 'onboardingInspectItem', uid);
   }
 
   private setMulti(on: boolean) {
@@ -246,34 +322,35 @@ export class InventoryScene extends BaseScene {
   /** Панель справа в режиме выбора: сколько выбрано, сколько вернётся, разобрать разом. */
   private renderPicked(s: PlayerState) {
     const w = this.details.innerW;
-    const h = this.details.innerH;
+    const footerY = this.details.innerH - FOOTER_INSET;
     const picked = s.inventory.filter((e) => this.picked.has(e.uid));
     const pieces = picked.reduce((n, e) => n + e.count, 0);
-    const refund = disassemblyRefundOf(s, this.picked, blueprintOf);
+    const refund = disassemblyCubesOf(s, this.picked);
+    const total = cubeEntries(refund).reduce((sum, [, count]) => sum + count, 0);
     const noBp = picked.filter((e) => !blueprintOf(e.itemId));
-    this.detailBody.add(text(this, 0, 0, 'ВЫБРАНО', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    this.detailBody.add(text(this, 0, 18, picked.length ? `${picked.length} предм. · ${pieces} шт.` : 'Ничего', { kind: 'display', size: 22 }));
+    this.detailBody.add(text(this, 0, 0, 'ВЫБРАНО', { size: 12, color: this.screenPalette.inkQuiet, letterSpacing: 1 }));
+    this.detailBody.add(text(this, 0, 18, picked.length ? `${picked.length} предм. · ${pieces} шт.` : 'Ничего', { surface: this.contentSurface, kind: 'display', size: 22 }));
     const byName = new Map<string, number>();
     for (const e of picked) byName.set(getItem(e.itemId).name, (byName.get(getItem(e.itemId).name) ?? 0) + e.count);
     if (picked.length) {
-      const area = new ScrollArea(this, 0, 56, w - 14, h - 208);
+      const area = new ScrollArea(this, 0, 56, w - 14, footerY - 182, false, this.contentSurface);
       this.detailBody.add(area);
       let y = 0;
       for (const [name, n] of byName) {
-        const label = text(this, 0, 0, name, { size: 13, wrap: area.w - 50 });
-        const count = text(this, area.w, 0, `×${n}`, { kind: 'mono', size: 13 }).setOrigin(1, 0);
+        const label = text(this, 0, 0, name, { surface: this.contentSurface, size: 13, wrap: area.w - 50 });
+        const count = text(this, area.w, 0, `×${n}`, { surface: this.contentSurface, kind: 'mono', size: 13 }).setOrigin(1, 0);
         const lineY = Math.max(18, label.height + 2);
-        area.content.add(this.add.container(0, y, [label, count, dottedLine(this, 0, lineY, area.w, 0x9a7a58)]));
+        area.content.add(this.add.container(0, y, [label, count, dottedLine(this, 0, lineY, area.w, this.screenPalette.divider)]));
         y += lineY + 4;
       }
       area.layout(y);
     } else {
-      this.detailBody.add(text(this, 0, 56, 'Клик по предмету — отметить.\nCtrl/Shift+клик — то же из обычного режима.\nСтопки разбираются целиком.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
+      this.detailBody.add(text(this, 0, 56, 'Клик по предмету — отметить.\nCtrl/Shift+клик — то же из обычного режима.\nСтопки разбираются целиком.', { size: 13, color: this.screenPalette.inkQuiet, wrap: w }));
     }
     const visible = this.visible(s).slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE);
     const allOnPage = visible.length > 0 && visible.every((e) => this.picked.has(e.uid));
     this.detailBody.add(
-      new Button(this, w / 2, h - 126, allOnPage ? 'Снять выбор' : 'Выбрать всё на странице', {
+      new Button(this, w / 2, footerY - 100, allOnPage ? 'Снять выбор' : 'Выбрать всё на странице', {
         variant: 'beige', width: w, height: 40, size: 16,
         onClick: () => {
           for (const e of visible) (allOnPage ? this.picked.delete(e.uid) : this.picked.add(e.uid));
@@ -281,17 +358,17 @@ export class InventoryScene extends BaseScene {
         },
       }),
     );
-    if (noBp.length) this.detailBody.add(text(this, w / 2, h - 92, `Без чертежа не разберутся: ${noBp.length}`, { size: 12, color: COLOR.lose }).setOrigin(0.5));
-    this.detailBody.add(text(this, w / 2, h - 60, picked.length ? `Вернётся ${refund} куб.` : '', { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5));
+    if (noBp.length) this.detailBody.add(text(this, w / 2, footerY - 66, `Без чертежа не разберутся: ${noBp.length}`, { size: 12, color: this.screenPalette.lose }).setOrigin(0.5));
+    this.detailBody.add(text(this, w / 2, footerY - 34, picked.length ? `Вернётся ${total} куб.` : '', { size: 12, color: this.screenPalette.inkQuiet }).setOrigin(0.5));
     this.detailBody.add(
-      new Button(this, w / 2, h - 26, 'Разобрать выбранное', {
+      new Button(this, w / 2, footerY, 'Разобрать выбранное', {
         variant: 'danger', width: w, height: 44, size: 18,
         onClick: () => this.confirmMany(picked.length, pieces, refund),
-      }).setEnabled(refund > 0),
+      }).setEnabled(picked.some((entry) => !!blueprintOf(entry.itemId))),
     );
   }
 
-  private confirmMany(n: number, pieces: number, refund: number) {
+  private confirmMany(n: number, pieces: number, refund: CubeAmounts) {
     disassemblyDialog(this, 'Разобрать выбранное?', `${n} предм. (${pieces} шт.) разберутся на кубы.`, refund, () => {
       const ids = [...this.picked];
       this.picked.clear();
@@ -301,87 +378,83 @@ export class InventoryScene extends BaseScene {
 
   private renderDetails(s: PlayerState) {
     this.detailBody.removeAll(true);
+    this.itemArea = undefined;
     if (this.multi) return this.renderPicked(s);
     const w = this.details.innerW;
     const entry = allEntries(s).find((e) => e.uid === this.selected);
     if (!entry) {
-      this.detailBody.add(text(this, w / 2, 160, 'Выбери предмет\nв сетке слева.\n\nПеретащи — поменять местами.', { size: 16, color: COLOR.inkQuiet, align: 'center', wrap: w }).setOrigin(0.5));
+      this.detailBody.add(text(this, w / 2, 160, 'Выбери предмет\nв сетке слева.\n\nПеретащи — поменять местами.', { size: 16, color: this.screenPalette.inkQuiet, align: 'center', wrap: w }).setOrigin(0.5));
       return;
     }
     const item: Item = itemOf(entry);
-    const up = (item.kind === 'weapon' || item.kind === 'artifact') && !entry.where ? upgradeInfo(s, { kind: 'inv', uid: entry.uid }) : null;
-    const cell = up && item.kind === 'weapon' ? cellInfo(s, { kind: 'inv', uid: entry.uid }) : null;
-    // внизу — кнопки действий, выше — карточка с прокруткой
+    const invTarget = { kind: 'inv', uid: entry.uid } as const;
+    const up = item.kind === 'weapon' && !entry.where ? upgradeInfo(s, invTarget) : null;
+    const upgrade = up && !up.reason ? up : null;
     // камни — и у надетого оружия, и у лежащего в рюкзаке бойца: там, где оно сейчас
     const where = entry.where;
-    const gemTarget: UpgradeTarget = !where ? { kind: 'inv', uid: entry.uid }
+    const gemTarget: UpgradeTarget = !where ? invTarget
       : where.bagCell !== undefined ? { kind: 'bag', charUid: where.charUid, cell: where.bagCell }
         : { kind: 'equip', charUid: where.charUid, slot: typeof where.slot === 'number' ? where.slot : -1 };
-    const gemsInfo = item.kind === 'weapon' ? gemInfo(s, gemTarget) : null;
-    // ячейки камней — прямо в карточке; клик по ячейке открывает выбор камня
-    const gems = gemsInfo ? { info: gemsInfo, onCell: (k: number) => void openGemPicker(this, gemTarget, k) } : null;
-    const reserve = entry.where ? 146 : cell ? 104 : 80;
-    const area = new ScrollArea(this, 0, 0, w - 14, this.details.innerH - reserve); // справа — зазор и полоса прокрутки
+    const cell = item.kind === 'weapon' ? cellInfo(s, gemTarget) : null;
+    const gems = cell ? {
+      locked: !!where && s.arenaRun?.charUid === where.charUid,
+      onCell: (k: number) => void openGemPicker(this, gemTarget, k),
+      onAddCell: cell.cells < cell.max ? () => {
+        openUpgradeDialog(this, JEWELER_ID, cell.ok, () => store.act('addGemCell', gemTarget));
+      } : undefined,
+    } : undefined;
+    const kit = !where && (item.kind === 'bag' || item.kind === 'potion') ? kitUpgradeInfo(s, invTarget, item.kind) : null;
+    const footerY = this.details.innerH - FOOTER_INSET;
+    const footerHeight = where ? 128 : kit ? 112 : item.kind === 'weapon' ? 38 : 54;
+    const area = new ScrollArea(this, 0, 0, w - 14, footerY - footerHeight, false, this.contentSurface);
+    this.itemArea = area;
     this.detailBody.add(area);
-    fillItemInfo(this, area, item, { count: entry.count, up, cell, gems });
-    const h = this.details.innerH;
-    if (entry.where) {
-      const where = entry.where;
+    fillItemInfo(this, area, item, { surface: this.contentSurface, count: entry.count, gems });
+    if (where) {
       const inBag = where.bagCell !== undefined;
-      this.detailBody.add(text(this, w / 2, h - 118, `${inBag ? 'Лежит у' : 'Надето:'} «${where.charName}»\n${where.slotName}`, { size: 13, color: COLOR.ink, align: 'center' }).setOrigin(0.5));
+      this.detailBody.add(text(this, w / 2, footerY - 100, `${inBag ? 'Лежит у' : 'Надето:'} «${where.charName}»\n${where.slotName}`, { size: 13, color: this.screenPalette.ink, align: 'center' }).setOrigin(0.5));
       this.detailBody.add(
-        new Button(this, w / 2, h - 74, inBag ? 'Вынуть в инвентарь' : 'Снять', {
+        new Button(this, w / 2, footerY - 48, inBag ? 'Вынуть в инвентарь' : 'Снять', {
           variant: 'beige', width: w, height: 40, size: 18,
           onClick: () => (inBag ? store.act('takeFromBag', where.charUid, where.bagCell!) : store.act('unequip', where.charUid, where.slot!)),
         }),
       );
       this.detailBody.add(
-        new Button(this, w / 2, h - 26, 'К персонажу', {
+        new Button(this, w / 2, footerY, 'К персонажу', {
           width: w, height: 40, size: 18,
           onClick: () => this.go(SCENE.characters, { charUid: where.charUid } satisfies CharactersSceneData),
         }),
       );
       return;
     }
-    const refund = item.blueprintId ? disassemblyRefund(craftCost(getBlueprint(item.blueprintId))) : 0;
-    if (up) {
-      const bw = (w - 10) / 2;
-      const label = up.reason === 'max' ? 'Максимум' : `Прокачать · ${up.cost}${item.kind === 'artifact' ? ' набора' : ''}`;
-      const upgrade = new Button(this, bw / 2, h - 26, label, {
-        width: bw, height: 44, size: 16,
-        onClick: () => store.act(item.kind === 'artifact' ? 'upgradeArtifact' : 'upgradeWeapon', { kind: 'inv', uid: entry.uid }),
-      }).setEnabled(up.ok);
-      if (item.kind === 'artifact' && up.reason !== 'max') attachTooltip(upgrade.hit, () => ({ title: getItem(up.resourceId).name, rows: [['Нужно', String(up.cost)], ['Есть', String(up.have)]] }));
-      this.detailBody.add(upgrade);
+    const potion = item.kind === 'potion';
+    const refund = itemRefundCubes({ ...entry, count: potion ? entry.count : 1 });
+    const total = cubeEntries(refund).reduce((sum, [, count]) => sum + count, 0);
+    if (kit) this.detailBody.add(kitUpgradeButton(this, w / 2, footerY - 84, w, kit, () =>
+      store.act(potion ? 'upgradePotion' : 'upgradeRucksack', invTarget)));
+    if (item.kind === 'weapon') {
+      const bw = upgrade ? (w - 10) / 2 : w;
+      if (upgrade) this.detailBody.add(weaponUpgradeButton(this, bw / 2, footerY, bw, upgrade, () =>
+        store.act('upgradeWeapon', invTarget), 44));
       this.detailBody.add(
-        new Button(this, w - bw / 2, h - 26, `Разобрать · +${refund}`, {
+        new Button(this, w - bw / 2, footerY, `Разобрать · +${total}`, {
           variant: 'danger', width: bw, height: 44, size: 16,
           onClick: () => this.confirmDisassembly(entry.uid, item.name, refund),
         }).setEnabled(!!item.blueprintId),
       );
-      // ячейка камня — за ювелирный набор (этап 8), до MAX_GEM_CELLS
-      if (cell) {
-        this.detailBody.add(
-          new Button(this, w / 2, h - 76, cell.reason === 'max' ? `Ячеек ${cell.cells}/${cell.max} — максимум` : `Ячейка камня · 1 набор · ${cell.cells}/${cell.max}`, {
-            variant: 'beige', width: w, height: 40, size: 15,
-            onClick: () => store.act('addGemCell', { kind: 'inv', uid: entry.uid }),
-          }).setEnabled(cell.ok),
-        );
-      }
-
       return;
     }
     this.detailBody.add(
-      new Button(this, w / 2, h - 26, 'Разобрать', {
+      new Button(this, w / 2, footerY, 'Разобрать', {
         variant: 'danger',
         width: w,
         height: 44,
         size: 18,
-        onClick: () => this.confirmDisassembly(entry.uid, item.name, refund),
+        onClick: () => this.confirmDisassembly(entry.uid, potion && entry.count > 1 ? `${item.name} ×${entry.count}` : item.name, refund),
       }).setEnabled(!!item.blueprintId),
     );
     this.detailBody.add(
-      text(this, w / 2, h - 60, `Вернётся ${refund} куб.${entry.count > 1 ? ' за 1 шт.' : ''}`, { size: 12, color: COLOR.inkQuiet }).setOrigin(0.5),
+      text(this, w / 2, footerY - 34, `Вернётся ${total} куб.${entry.count > 1 ? potion ? ' за стак' : ' за 1 шт.' : ''}`, { size: 12, color: this.screenPalette.inkQuiet }).setOrigin(0.5),
     );
   }
 }

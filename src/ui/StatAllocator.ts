@@ -6,15 +6,17 @@ import { emptyCounts, totalCount, type StatCounts } from '../core/stats';
 import { Button } from './Button';
 import { statCube } from './StatCube';
 import { text } from './text';
-import { COLOR, STAT_COLOR, WOOD_COLOR, WOOD_STAT_COLOR, usesWoodTheme } from './theme';
+import { STAT_COLOR, WOOD_STAT_COLOR, surfacePalette, usesWoodTheme, type ContentSurface } from './theme';
 import { uiIcon } from './UiIcon';
 
 export interface StatAllocatorOpts {
+  surface?: ContentSurface;
   /** Сколько кубов распределить — число блоков чертежа. */
   total: number;
   initial: StatCounts;
-  /** Ниже этого значения ползунок не опускается (уже поставленные кубы статы). */
+  /** Ниже этого значения ползунок не опускается (уже поставленные кубы характеристики). */
   minOf?: (s: Stat) => number;
+  canPickBrush?: (s: Stat) => boolean;
   onChange?: (counts: StatCounts) => void;
   onBrush?: (s: Stat | null) => void;
 }
@@ -22,7 +24,7 @@ export interface StatAllocatorOpts {
 const ROW_H = 32;
 
 /**
- * Распределение кубов персонажа по 6 статам: ползунок, −/+ и число на строку.
+ * Распределение кубов персонажа по 6 характеристикам: ползунок, −/+ и число на строку.
  * Клик по названию выбирает цвет вручную (повторный клик — снова «авто»).
  * Левый верхний угол в (x, y), ширина w.
  */
@@ -41,14 +43,14 @@ export class StatAllocator extends Phaser.GameObjects.Container {
   private readonly header: Phaser.GameObjects.Text;
   private readonly trackX: number;
   private readonly trackW: number;
-  private readonly palette: typeof COLOR | typeof WOOD_COLOR;
+  private readonly palette: ReturnType<typeof surfacePalette>;
   private readonly colors: Record<Stat, number>;
 
   constructor(scene: Phaser.Scene, x: number, y: number, w: number, private readonly opts: StatAllocatorOpts) {
     super(scene, x, y);
     const wood = usesWoodTheme(scene);
     this.colors = wood ? WOOD_STAT_COLOR : STAT_COLOR;
-    this.palette = wood ? WOOD_COLOR : COLOR;
+    this.palette = surfacePalette(scene, opts.surface);
     this.counts = { ...emptyCounts(), ...opts.initial };
     this.header = text(scene, 0, 0, '', { size: 12, color: this.palette.inkQuiet, letterSpacing: 1 });
     this.add(this.header);
@@ -60,8 +62,8 @@ export class StatAllocator extends Phaser.GameObjects.Container {
       const bg = scene.add.rectangle(-4, ry - 3, w + 8, ROW_H - 2, 0xffffff, 0).setOrigin(0).setStrokeStyle(2, 0x4a2a12, 0);
       const pick = scene.add.zone(-4, ry - 3, this.trackX - 31, ROW_H - 2).setOrigin(0).setInteractive({ useHandCursor: true });
       pick.on('pointerup', () => !isDragRelease(this.scene) && this.setBrush(this.brush === s ? null : s));
-      const sw = statCube(scene, 9, ry + 13, 16, s);
-      const label = text(scene, 22, ry + 13, STAT_LABEL[s], { size: 12 }).setOrigin(0, 0.5);
+      const sw = statCube(scene, 9, ry + 13, 16, s, opts.surface);
+      const label = text(scene, 22, ry + 13, STAT_LABEL[s], { size: 12, color: this.palette.ink }).setOrigin(0, 0.5);
       const minus = this.stepButton(this.trackX - 21, ry + 13, 'minus', () => this.set(s, this.counts[s] - 1));
       const track = scene.add.graphics();
       track.fillStyle(0x4a2f20).fillRoundedRect(this.trackX - 7, ry + 7, this.trackW + 14, 12, 6);
@@ -73,14 +75,15 @@ export class StatAllocator extends Phaser.GameObjects.Container {
       knob.fillStyle(0x6c482c).fillRoundedRect(-1, -4, 2, 8, 1);
       const hit = scene.add.zone(this.trackX - 6, ry, this.trackW + 12, 26).setOrigin(0).setInteractive({ useHandCursor: true, draggable: true });
       const fromPointer = (p: Phaser.Input.Pointer) => {
-        const local = this.getWorldTransformMatrix().applyInverse(p.x, p.y);
+        const world = scene.cameras.main.getWorldPoint(p.x, p.y);
+        const local = this.getWorldTransformMatrix().applyInverse(world.x, world.y);
         const k = Phaser.Math.Clamp((local.x - this.trackX) / this.trackW, 0, 1);
         this.set(s, Math.round(k * opts.total));
       };
       hit.on('pointerdown', fromPointer);
       hit.on('drag', (p: Phaser.Input.Pointer) => fromPointer(p));
       const plus = this.stepButton(this.trackX + this.trackW + 20, ry + 13, 'plus', () => this.set(s, this.counts[s] + 1));
-      const value = text(scene, w - 11, ry + 13, '0', { size: 13, weight: 700 }).setOrigin(0.5);
+      const value = text(scene, w - 11, ry + 13, '0', { size: 13, weight: 700, color: this.palette.ink }).setOrigin(0.5);
       this.add([bg, pick, sw, label, track, fill, knob, hit, minus, plus, value]);
       this.rows.set(s, { bg, fill, knob, value, minus, plus });
     });
@@ -102,6 +105,7 @@ export class StatAllocator extends Phaser.GameObjects.Container {
   }
 
   setBrush(s: Stat | null) {
+    if (s && this.opts.canPickBrush && !this.opts.canPickBrush(s)) return;
     this.brush = s;
     this.refresh();
     this.opts.onBrush?.(s);
@@ -114,7 +118,7 @@ export class StatAllocator extends Phaser.GameObjects.Container {
     return this;
   }
 
-  /** Поставить значение статы с учётом остатка бюджета и минимума. */
+  /** Поставить значение характеристики с учётом остатка бюджета и минимума. */
   set(s: Stat, v: number) {
     const min = this.opts.minOf?.(s) ?? 0;
     const max = this.counts[s] + this.remaining;
@@ -127,7 +131,7 @@ export class StatAllocator extends Phaser.GameObjects.Container {
 
   refresh() {
     const left = this.remaining;
-    this.header.setText(left > 0 ? `СТАТЫ · РАСПРЕДЕЛИ ЕЩЁ ${left}` : 'СТАТЫ · ВСЁ РАСПРЕДЕЛЕНО');
+    this.header.setText(left > 0 ? `ХАРАКТЕРИСТИКИ · РАСПРЕДЕЛИ ЕЩЁ ${left}` : 'ХАРАКТЕРИСТИКИ · ВСЁ РАСПРЕДЕЛЕНО');
     this.header.setColor(left > 0 ? this.palette.lose : this.palette.inkQuiet);
     for (const s of STATS) {
       const r = this.rows.get(s)!;

@@ -7,6 +7,7 @@ import { PVP_LOSS_WARNING } from '../ui/PvpDialogs';
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
 import { createRunBattle, resolveFight, type FightInputs } from '../core/fight';
+import { focusResult } from '../game/practiceStrategy';
 import { lossRule, type RivalInfo } from '../core/arena';
 import { SCENE, type BattleSceneData, type CharactersSceneData, type OpponentSceneData } from './keys';
 import { COMBAT, EFFECTS, getBlueprint, getItem, hasItem, itemModel, weaponStrike } from '../data/catalog';
@@ -15,33 +16,35 @@ import { ARTIFACT_GLOW, EFFECT_TINT, FACE_LEFT, FACE_RIGHT, attackStyleOf, type 
 import { PATTERN_LABEL, STAT_LABEL, STAT_LABEL_GEN, STAT_SHORT, disabledEffect, effectParts, patternDescription, statDisabledTitle, turns, weaponPerkText } from '../data/labels';
 import type { ArtifactEffect, EffectId, Stat, Vec3, WeaponPattern } from '../data/types';
 import { FIST, THRESHOLDS, createBattle, critOf, dodgeOf, patternOf, perkOf, slotDamageValue, step, type BattleEvent, type BattleState, type Fighter, type Side } from '../core/battle';
-import { seriesLength, seriesRetries, retriesLeft, surrenderRun, type FightOutcome, type LootEntry, type SeriesReward } from '../core/arena';
-import { CUBE_ID } from '../core/state';
-import { bagSlots, itemOf } from '../core/character';
-import { crossButton } from '../ui/CrossButton';
+import { seriesLength, seriesRetries, retriesLeft, rewardEntries, surrenderRun, type FightOutcome, type LootEntry, type SeriesReward } from '../core/arena';
+import { bagSlots } from '../core/character';
+import type { OnboardingSession } from '../core/onboarding';
 import { itemDescription, itemRows } from '../data/labels';
-import { enableSlotDrag } from '../ui/bagDrag';
 import { store } from '../game/store';
+import { onboardingView, requestOnboarding, routeOnboarding, skipOnboarding } from '../game/onboardingFlow';
+import { battleCue, onboardingLootTask, replaySavedBattle, resultLesson } from '../game/onboardingBattleView';
 import { Button } from '../ui/Button';
 import { BattleArtifactFx } from '../ui/BattleArtifactFx';
 import { BattleResultModal } from '../ui/BattleResultModal';
-import { battleLootBags } from '../ui/BattleLootBags';
+import { arenaTip, arenaTipPanel, BATTLE_TIP_SLOT_GAP } from '../ui/BattleTips';
+import { battleLootSlots } from '../ui/BattleLootBags';
 import { createItemIcon, fistIcon } from '../ui/ItemIcon';
 import { Modal } from '../ui/Modal';
 import { ResourceBar } from '../ui/ResourceBar';
 import { Slot } from '../ui/Slot';
 import { drawStunOrbit, stunOrbitGraphics } from '../ui/StunOrbit';
-import { Tooltip, type TooltipContent } from '../ui/Tooltip';
+import { Tooltip } from '../ui/Tooltip';
+import { tutorialGuide, tutorialSkipButton, type TutorialTarget } from '../ui/TutorialGuide';
 import { withUpgrade } from '../ui/upgradeTip';
 import { text } from '../ui/text';
-import { WOOD_COLOR as COLOR, DEPTH, GAME_H, GAME_W, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
+import { ARENA_FOREGROUND, WOOD_COLOR as COLOR, DEPTH, GAME_H, GAME_W, SCREEN_CONTENT_BOTTOM, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
 import { VoxelView, type BlockLook } from '../ui/VoxelView';
 import { DEFAULT_ARENA_PITCH } from '../render3d/Arena3D';
 import { Battle3DLayer, webglAvailable } from '../render3d/Battle3DLayer';
 import type { AttackCtx, Fighter3D } from '../render3d/Fighter3D';
 import { addBattleTestCameraControls, DEFAULT_BATTLE_TEST_VIEW, type BattleTestCameraView } from '../ui/BattleTestCamera';
 import { battleTestInput, loadBattleTestFighters, saveBattleTestFighters, type BattleTestFighter } from '../game/battleTestSetup';
-import { battleGraphics } from '../game/battleGraphics';
+import { battleGraphics, type ArenaTheme } from '../game/battleGraphics';
 
 /** Пауза между ходами, мс (TurnDelay клиента — 0.35 с; в прототипе медленнее, чтобы успеть рассмотреть). */
 const TURN_MS = [1500, 760];
@@ -52,18 +55,19 @@ const HIT_PATTERN_MS = [560, 400];
 const CRUMBLE_MS = [1500, 900];
 const RESULT_PAUSE_MS = [700, 400];
 /** Срабатывание артефакта, мс. */
-const ARTIFACT_MS = [800, 420];
+const ARTIFACT_MS = [466, 246];
 const ARTIFACT_CAST_MS = [540, 340];
 const TRANSFER_MS = { lifesteal: [330, 205], reflect: [560, 350] };
 /** Уворот, мс (CharacterEvade — 0.83 с). */
 const EVADE_MS = [760, 400];
 /** Раскладка: слоты внизу по центру, лог слева снизу, полоски в шапке. */
-const SLOT_Y = 666;
+const SLOT_SIZE = 52;
+const SLOT_Y = SCREEN_CONTENT_BOTTOM - SLOT_SIZE / 2 - 8; // ореол выделения выступает за слот
 const SLOT_STEP = 60;
 const SLOT_GAP = 40;
 /** Пауза после пропущенного хода, мс — чтобы было видно, что боец стоит. */
 const SKIP_MS = [2000, 1000];
-/** Сколько держится надпись «СТАТА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
+/** Сколько держится надпись «ХАРАКТЕРИСТИКА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
 const DISABLE_MS = [1600, 1000];
 /** Ячейка лута и награды в окне итога. */
 const LOOT_CELL = 58;
@@ -101,10 +105,10 @@ interface SideView {
   mp: ResourceBar;
   slots: Slot[];
   cds: Phaser.GameObjects.Text[];
-  /** Ряд иконок состояния под барами (отключённые статы и эффекты), перестраивается при смене набора. */
+  /** Ряд иконок состояния под барами (отключённые характеристики и эффекты), перестраивается при смене набора. */
   status: Phaser.GameObjects.Container;
   statusKey: string;
-  /** Отключённые статы, уже показанные на экране (событие disable — в момент попадания). */
+  /** Отключённые характеристики, уже показанные на экране (событие disable — в момент попадания). */
   shownDisabled: Stat[];
   /** Строка под именем: крит и уворот — отдельными текстами, чтобы красить отключённое. */
   critText: Phaser.GameObjects.Text;
@@ -133,8 +137,9 @@ interface SideView {
   activeSlot: number | null;
 }
 
-interface BattleTestData {
-  back?: typeof SCENE.menu | typeof SCENE.login;
+export interface BattleTestData {
+  back?: typeof SCENE.menu | typeof SCENE.login | typeof SCENE.uiKit;
+  uiKitBack?: typeof SCENE.menu | typeof SCENE.login;
   fighters?: Record<Side, BattleTestFighter>;
   camera?: BattleTestCameraView;
 }
@@ -183,6 +188,17 @@ export class BattleScene extends BaseScene {
   private stunFx?: Phaser.GameObjects.Graphics;
   /** 3D-рендер боя (three.js); нет — бой рисуется 2D-изометрией. */
   private layer3d?: Battle3DLayer;
+  private arenaTheme: ArenaTheme = 'dark';
+  private tutorial?: OnboardingSession;
+  private practiceFocus?: Parameters<typeof focusResult>[0];
+  private guide?: { destroy(): void };
+  private cueMessage = '';
+  private shownCues = new Set<number>();
+  private highlightedLines = new Set<number>();
+  private dialogOpen = false;
+  private pendingFinish = false;
+  private requestPending = false;
+  private generation = 0;
 
   constructor(key: typeof SCENE.battle | typeof SCENE.battleTest = SCENE.battle) {
     super(key);
@@ -193,6 +209,7 @@ export class BattleScene extends BaseScene {
     this.test = this.scene.key === SCENE.battleTest
       ? {
         back: testData?.back ?? SCENE.menu,
+        uiKitBack: testData?.uiKitBack ?? SCENE.menu,
         fighters: testData?.fighters ?? loadBattleTestFighters(),
         camera: testData?.camera ?? { ...DEFAULT_BATTLE_TEST_VIEW },
       }
@@ -201,6 +218,16 @@ export class BattleScene extends BaseScene {
   }
 
   create() {
+    const graphics = battleGraphics();
+    this.arenaTheme = graphics.arenaTheme;
+    const foreground = ARENA_FOREGROUND[this.arenaTheme];
+    this.practiceFocus = undefined;
+    this.tutorial = this.test ? undefined : store.state.onboarding?.session;
+    this.guide = undefined;
+    this.dialogOpen = this.pendingFinish = this.requestPending = false;
+    this.cueMessage = '';
+    this.shownCues.clear();
+    this.highlightedLines.clear();
     this.lines = [];
     this.paused = false;
     this.ended = false;
@@ -214,6 +241,13 @@ export class BattleScene extends BaseScene {
     this.speed = (this.registry.get('battle.speed') as number | undefined) ?? 0;
     this.outcome = undefined;
     this.surrenderedRun = false;
+    if (this.tutorial) {
+      this.events.on('onboarding-dialog', this.onTutorialDialog, this);
+      this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+        this.generation++;
+        this.events.off('onboarding-dialog', this.onTutorialDialog, this);
+      });
+    }
     if (this.test) {
       const { player, enemy } = this.test.fighters;
       this.setupScreen({ title: 'Тест боя', titleY: 35, back: null });
@@ -223,11 +257,22 @@ export class BattleScene extends BaseScene {
         for (const slot of f.slots) if (slot.type === 'Hand' && !slot.item) slot.ability = FIST;
       }
     } else {
-      const run = store.state.arenaRun;
-      this.setupScreen({ title: 'Арена', kicker: `БОЙ ${run?.fight ?? 1} ИЗ ${seriesLength(run)}`, back: null });
-      const c = store.state.characters.find((x) => x.uid === this.data_?.charUid);
+      const state = this.tutorial ? onboardingView(store.state) : store.state;
+      const run = state.arenaRun;
+      const fight = this.tutorial?.result ? this.tutorial.result.opponent.scriptedBot?.charName : undefined;
+      const kicker = this.tutorial && fight ? `ОБУЧЕНИЕ · ${fight}`
+        : `${this.tutorial ? 'ОБУЧЕНИЕ · ' : ''}БОЙ ${run?.fight ?? 1} ИЗ ${seriesLength(run)}`;
+      this.setupScreen({ title: 'Арена', kicker, back: null });
+      if (this.tutorial?.result) {
+        const replay = replaySavedBattle(state, this.tutorial);
+        this.ended = true;
+        this.showTutorialResult(this.tutorial, replay);
+        return;
+      }
+      if (this.tutorial && this.tutorial.step !== 'fighting') return routeOnboarding(this);
+      const c = state.characters.find(x => x.uid === (this.tutorial?.charUid ?? this.data_?.charUid));
       // Сервер фиксирует бойца, противника и зерно для повторного расчёта боя.
-      const made = c && createRunBattle(store.state);
+      const made = c && createRunBattle(state);
       if (!made) {
         this.add.existing(c
           ? this.stubNote(640, 360, 'Бой не начат', 'Вернись к противнику и нажми «В бой».')
@@ -236,16 +281,21 @@ export class BattleScene extends BaseScene {
         return;
       }
       this.b = made.battle;
+      const practice = state.onboarding?.practice;
+      if (!this.tutorial && state.onboarding?.hintsEnabled && practice?.fightSeed !== undefined &&
+        practice.fightSeed === run?.battleSeed && run.charUid === practice.charUid && !run.retriesUsed && run.mode === 'bots') {
+        this.practiceFocus = { target: [...this.b.player.target], enemyStats: this.b.enemy.blocks.filter(b => b.alive).map(b => b.stat) };
+      }
       this.mode = run?.mode ?? 'bots';
       this.rival = run?.opp?.player;
       // Ушли с экрана победы — незабранный лут пропадает.
-      this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => store.state.loot && store.act('lootClose'));
+      if (!this.tutorial) this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => store.state.loot && store.act('lootClose'));
     }
     this.layer3d = undefined;
-    const graphics = battleGraphics();
     if (graphics.mode === '3d' && webglAvailable()) {
-      this.layer3d = new Battle3DLayer(this, GAME_W, GAME_H, graphics);
-      // 3D — над фоном экрана, но под заголовком и всем интерфейсом
+      this.layer3d = new Battle3DLayer(this, GAME_W, GAME_H, graphics,
+        () => !this.playingTurn && !this.paused && !this.dialogOpen && !this.ended && !this.b.over);
+      // 3D использует свой ракурс на окружение под заголовком и интерфейсом.
       const firstText = this.children.list.findIndex((o) => o instanceof Phaser.GameObjects.Text);
       if (firstText >= 0) this.children.moveTo(this.layer3d.image, firstText);
     }
@@ -254,7 +304,7 @@ export class BattleScene extends BaseScene {
 
     const firstTurn = this.b.next === 'player' ? 'Первый ход за вами' : 'Первым ходит соперник';
     const caption = this.test ? 'Нажми на слот, чтобы сделать ход' : this.mode === 'players' ? firstTurn.toUpperCase() : 'ХОД 0';
-    this.turnText = text(this, GAME_W / 2, 106, caption, { kind: 'mono', size: 15, color: COLOR.light }).setOrigin(0.5, 0);
+    this.turnText = text(this, GAME_W / 2, 106, caption, { kind: 'mono', size: 15, color: foreground.text }).setOrigin(0.5, 0);
     this.sides = { player: this.buildSide(this.b.player), enemy: this.buildSide(this.b.enemy) };
     this.artifactFx = new BattleArtifactFx(this);
     this.stunFx = stunOrbitGraphics(this);
@@ -265,14 +315,14 @@ export class BattleScene extends BaseScene {
         sv.marker.setX(sv.view.x);
       }
     // разделитель между слотами бойцов
-    battleSlotDivider(this, GAME_W / 2, SLOT_Y);
+    battleSlotDivider(this, GAME_W / 2, SLOT_Y, foreground.divider);
 
     new Button(this, 114, GAME_H - 72, 'Лог боя', {
       variant: 'wood', width: 188, height: 46, size: 17, onClick: () => this.showLog(),
     });
 
     if (this.test) {
-      this.turnText.setStroke('#251509', 3);
+      if (this.arenaTheme === 'dark') this.turnText.setStroke('#251509', 3);
       this.buildTestCamera(this.test.camera);
       this.buildTestControls(this.test);
       this.push(`${this.b.player.name} против ${this.b.enemy.name}. Ручное управление.`);
@@ -283,19 +333,33 @@ export class BattleScene extends BaseScene {
     // скорость боя — кнопкой справа внизу (над меткой DEBUG); то же переключается в меню паузы
     this.speedBtn = new Button(this, GAME_W - 16 - 78, GAME_H - 72, '', { variant: 'beige', width: 156, height: 44, size: 18, onClick: () => this.toggleSpeed() });
     this.speedBtn.setCaption(this.speedCaption());
-    battleMenuButton(this, GAME_W - 44, 44, () => this.pause());
-    this.input.keyboard?.on('keydown-ESC', () => !this.ended && !this.children.list.some((o) => o instanceof Modal) && this.pause());
+    if (this.tutorial) {
+      new Button(this, GAME_W - 94, GAME_H - 128, 'К итогу боя', { variant: 'wood', width: 156, height: 44,
+        onClick: () => { if (!this.dialogOpen && !this.ended) this.finishTutorialBattle(); } });
+      this.cueMessage = 'Оба бойца ходят автоматически. Можно ускорить бой или сразу открыть его итог.';
+      this.setTutorialGuide(this.cueMessage);
+    } else {
+      if (graphics.showTips) {
+        const slotsTop = SLOT_Y - SLOT_SIZE / 2;
+        const tip = arenaTipPanel(this, GAME_W / 2, slotsTop - BATTLE_TIP_SLOT_GAP, this.arenaTheme, { anchor: 'bottom' });
+        tip.root.setDepth(DEPTH.ui);
+        tip.show(arenaTip('battle', this.b.seed));
+      }
+      battleMenuButton(this, GAME_W - 44, 44, () => this.pause());
+      this.input.keyboard?.on('keydown-ESC', () => !this.ended && !this.children.list.some((o) => o instanceof Modal) && this.pause());
+    }
 
     this.push(`${this.b.player.name} против ${this.b.enemy.name}. ${firstTurn}.`);
-    // вышел покалеченным: стата могла перейти порог ещё до боя
+    // вышел покалеченным: характеристика могла перейти порог ещё до боя
     for (const f of [this.b.player, this.b.enemy]) {
-      // статы без кубов в сборке отключены с начала — одной строкой; разбитые до боя — отдельно
+      // характеристики без кубов в сборке отключены с начала — одной строкой; разбитые до боя — отдельно
       const none = f.disabled.filter((s) => f.cubeTotals[s] === 0);
       if (none.length) this.push(`${this.who(f.side)}: нет кубов — ${none.map((s) => `${statDisabledTitle(s).toLowerCase()} (${disabledEffect(s)})`).join(', ')}.`, true);
       for (const s of f.disabled) if (f.cubeTotals[s] > 0) this.push(`${this.who(f.side)}: ${statDisabledTitle(s).toLowerCase()} ещё до боя — ${disabledEffect(s)}.`, true);
     }
     this.refresh();
     const go = text(this, GAME_W / 2, 330, 'В БОЙ!', { kind: 'display', size: 72, color: COLOR.title }).setOrigin(0.5).setDepth(DEPTH.ui);
+    if (this.arenaTheme === 'light') go.setStroke('#281509', 5);
     this.tweens.add({ targets: go, alpha: 0, scale: 1.4, delay: 500, duration: 400, onComplete: () => go.destroy() });
     this.schedule(1000);
   }
@@ -339,7 +403,8 @@ export class BattleScene extends BaseScene {
       Tooltip.for(this).hide();
       this.scene.restart(test);
     };
-    const leave = () => this.go(test.back);
+    const fromKit = test.back === SCENE.uiKit;
+    const leave = () => this.go(test.back, fromKit ? { back: test.uiKitBack, tab: 'graphics' } : undefined);
     const h = GAME_H - 72;
     for (const [side, x] of [['player', 114], ['enemy', GAME_W - 114]] as const) {
       new Button(this, x, h - 100, `Настроить Варана ${side === 'player' ? 1 : 2}`, {
@@ -348,7 +413,7 @@ export class BattleScene extends BaseScene {
           if (this.playingTurn) return;
           editBattleTestFighter(this, test.fighters[side], (setup) => {
             test.fighters[side] = setup;
-            saveBattleTestFighters(test.fighters);
+            if (!fromKit) saveBattleTestFighters(test.fighters);
             restart();
           });
         },
@@ -360,7 +425,8 @@ export class BattleScene extends BaseScene {
     new Button(this, GAME_W / 2, SLOT_Y - 66, 'Сбросить бой', {
       variant: 'beige', width: 196, height: 43, size: 17, onClick: restart,
     });
-    new Button(this, GAME_W - 114, h, test.back === SCENE.menu ? 'В меню' : 'К экрану входа', {
+    const backCaption = fromKit ? 'К UI-киту' : test.back === SCENE.menu ? 'В меню' : 'К экрану входа';
+    new Button(this, GAME_W - 114, h, backCaption, {
       variant: 'wood', width: 188, height: 46, size: 17, onClick: leave,
     });
     this.input.keyboard?.on('keydown-ESC', () => {
@@ -388,7 +454,7 @@ export class BattleScene extends BaseScene {
     const right = f.side === 'enemy';
     // шапка бойца: имя и полоски у верхнего края; справа отступ под бургер
     const edge = right ? GAME_W - 88 : 28;
-    const { name, critText, dodgeText, hp, st, mp, targets, status } = fighterHud(this, edge, 0, f.name, right);
+    const { name, critText, dodgeText, hp, st, mp, targets, status } = fighterHud(this, edge, 0, f.name, right, ARENA_FOREGROUND[this.arenaTheme]);
     const cx = right ? 950 : 330;
     const bp = getBlueprint(f.blueprintId);
     const blocks = bp.blocks;
@@ -426,7 +492,7 @@ export class BattleScene extends BaseScene {
       maxBlockPx: 40,
       // перёд модели (+Z) на экране: 180° — вправо-вниз, 270° — влево-вниз → бойцы смотрят друг на друга
       yaw: right ? FACE_LEFT : FACE_RIGHT,
-      interactive: !this.test,
+      interactive: !this.test && !this.tutorial,
       colorOf: (i) => skinColorOf(f.blueprintId, f.skinId, i) ?? STAT_COLOR[f.blocks[i].stat],
         pattern: skinPatternOf(f.blueprintId, f.skinId),
       lookOf: (i) => (shownAlive[i] ? 'solid' : 'broken'),
@@ -443,7 +509,7 @@ export class BattleScene extends BaseScene {
       const sx = right ? GAME_W / 2 + SLOT_GAP + (n - 1 - place) * SLOT_STEP : GAME_W / 2 - SLOT_GAP - (n - 1 - place) * SLOT_STEP;
       const label = s.type === 'Hand' ? (s.isLeftHand ? 'Л' : 'П') : 'А';
       const slot = new Slot(this, sx, SLOT_Y, {
-        size: 52,
+        size: SLOT_SIZE,
         label,
         tooltip: () => this.slotTooltip(f, slotIndex),
         onClick: this.test && s.ability ? () => this.testTurn(f.side, slotIndex) : undefined,
@@ -499,7 +565,7 @@ export class BattleScene extends BaseScene {
   }
 
   private tick() {
-    if (this.paused || this.ended || this.playingTurn || this.b.over) return;
+    if (this.dialogOpen || this.paused || this.ended || this.playingTurn || this.b.over) return;
     const start = this.time.now;
     this.skipped = false;
     const events = step(this.b);
@@ -823,6 +889,7 @@ export class BattleScene extends BaseScene {
           for (const sv of Object.values(this.sides)) sv.stunnedAt = null;
           break;
       }
+      if (this.tutorial) this.presentTutorialCue(e);
     }
   }
 
@@ -853,16 +920,17 @@ export class BattleScene extends BaseScene {
   /** Строка под именем: «крит X% · уворот Y%», отключённое — цветом поражения. */
   private drawCritDodge(sv: SideView) {
     const f = sv.fighter;
+    const { quiet } = ARENA_FOREGROUND[this.arenaTheme];
     const offLuck = sv.shownDisabled.includes('Luck') || critOf(f) === 0;
     const offDex = sv.shownDisabled.includes('Dexterity') || dodgeOf(f) === 0;
-    sv.critText.setText(`крит ${offLuck ? 0 : (critOf(f) * 100).toFixed(1)}%`).setColor(offLuck ? COLOR.lose : COLOR.lightQuiet);
-    sv.dodgeText.setText(`уворот ${offDex ? 0 : (dodgeOf(f) * 100).toFixed(1)}%`).setColor(offDex ? COLOR.lose : COLOR.lightQuiet);
+    sv.critText.setText(`крит ${offLuck ? 0 : (critOf(f) * 100).toFixed(1)}%`).setColor(offLuck ? COLOR.lose : quiet);
+    sv.dodgeText.setText(`уворот ${offDex ? 0 : (dodgeOf(f) * 100).toFixed(1)}%`).setColor(offDex ? COLOR.lose : quiet);
     const gap = 10;
     if (sv.right) sv.critText.setX(sv.edge - sv.dodgeText.width - gap);
     else sv.dodgeText.setX(sv.edge + sv.critText.width + gap);
   }
 
-  /** Иконки под барами: отключённые статы, затем эффекты. Перестраиваются только при смене набора. */
+  /** Иконки под барами: отключённые характеристики, затем эффекты. Перестраиваются только при смене набора. */
   private drawStatus(sv: SideView) {
     const f = sv.fighter;
     const icons: StatusIcon[] = sv.shownDisabled.map((s) => ({
@@ -915,12 +983,16 @@ export class BattleScene extends BaseScene {
   }
 
   private showLog() {
-    if (this.children.list.some((o) => o instanceof Modal)) return;
+    if ((this.tutorial && (this.ended || this.dialogOpen)) || this.children.list.some((o) => o instanceof Modal)) return;
     this.paused = true;
+    if (this.tutorial) this.showTutorialSkip();
     battleLog(this, this.lines, () => {
       this.resume();
-      if (this.ended) this.time.delayedCall(0, () => this.showResult());
-    });
+      if (this.tutorial) {
+        this.setTutorialGuide(this.cueMessage);
+        if (this.pendingFinish) this.finishTutorialBattle();
+      } else if (this.ended) this.time.delayedCall(0, () => this.showResult());
+    }, this.highlightedLines);
   }
 
   private refresh() {
@@ -958,8 +1030,8 @@ export class BattleScene extends BaseScene {
   }
 
   /**
-   * Полоса целей бойца: по сегменту на каждую его стату в порядке атаки соперника, ширина — доля кубов,
-   * заливка — живые кубы (по показанному на экране состоянию). Стрелка — над статой, которую бьют сейчас.
+   * Полоса целей бойца: по сегменту на каждую его характеристику в порядке атаки соперника, ширина — доля кубов,
+   * заливка — живые кубы (по показанному на экране состоянию). Стрелка — над характеристикой, которую бьют сейчас.
    */
   private drawTargets(sv: SideView, order: readonly Stat[]) {
     const f = sv.fighter;
@@ -970,11 +1042,12 @@ export class BattleScene extends BaseScene {
 
   /** Чей ход, подсветка слота этого хода и готовность артефактов. */
   private refreshIndicator() {
+    const { active, quiet } = ARENA_FOREGROUND[this.arenaTheme];
     for (const side of ['player', 'enemy'] as Side[]) {
       const sv = this.sides[side];
       const f = sv.fighter;
       const isActive = this.active === side && !this.b.over && (!this.test || this.b.turn > 0);
-      sv.name.setColor(isActive ? COLOR.title : COLOR.lightQuiet);
+      sv.name.setColor(isActive ? active : quiet);
       sv.marker.setVisible(isActive);
       f.slots.forEach((s, k) => {
         const kind = s.artifact?.effect.kind;
@@ -996,6 +1069,118 @@ export class BattleScene extends BaseScene {
     this.speed = 1 - this.speed;
     this.registry.set('battle.speed', this.speed);
     this.speedBtn.setCaption(this.speedCaption());
+  }
+
+  private showTutorialSkip() {
+    this.guide?.destroy();
+    this.guide = tutorialSkipButton(this, () => skipOnboarding(this))
+      .setPosition(104, SCREEN_CONTENT_BOTTOM - 21).setDepth(DEPTH.modal + 1);
+  }
+
+  private setTutorialGuide(message: string, targets?: () => TutorialTarget[]) {
+    if (!store.state.onboarding?.hintsEnabled) return this.showTutorialSkip();
+    this.guide?.destroy();
+    this.guide = tutorialGuide(this, { message, targets: targets ?? (() => []), passive: !targets,
+      placement: targets ? undefined : 'top', onSkip: () => skipOnboarding(this) });
+  }
+
+  private presentTutorialCue(event: BattleEvent) {
+    const cue = battleCue(this.tutorial!.attempt, this.b.turn, event, this.b);
+    if (!cue || this.shownCues.has(cue.index)) return;
+    this.shownCues.add(cue.index);
+    this.cueMessage = `Ход ${this.b.turn}. ${cue.message}`;
+    this.highlightedLines.add(this.lines.length);
+    this.push(this.cueMessage);
+    if (!this.paused && !this.dialogOpen) this.setTutorialGuide(this.cueMessage);
+  }
+
+  private onTutorialDialog(open: boolean) {
+    this.dialogOpen = open;
+    if (open || this.paused || this.tutorial?.step !== 'fighting') return;
+    if (this.pendingFinish) this.finishTutorialBattle();
+    else if (!this.ended) {
+      this.setTutorialGuide(this.cueMessage);
+      if (!this.playingTurn && !this.b.over) this.schedule(250);
+    }
+  }
+
+  /** Старт уже подтверждён сервером. Кнопка ускоренного просмотра и конец анимации завершают тот же бой. */
+  private finishTutorialBattle() {
+    this.ended = true;
+    this.timer?.remove();
+    this.pendingFinish = this.dialogOpen || this.paused;
+    if (this.pendingFinish || this.requestPending) return;
+    this.setTutorialGuide('Сохраняем результат боя…');
+    void this.tutorialAction('onboardingFinishFight');
+  }
+
+  private async tutorialAction(name: 'onboardingFinishFight' | 'onboardingContinue' | 'onboardingLootClose' | 'onboardingLootTake', from?: number, to?: number) {
+    if (this.requestPending || this.dialogOpen) return;
+    const generation = this.generation;
+    this.requestPending = true;
+    const accepted = name === 'onboardingLootTake'
+      ? await requestOnboarding(this, name, from!, to)
+      : await requestOnboarding(this, name);
+    if (generation !== this.generation || !this.sys.isActive()) return;
+    if (accepted && !this.dialogOpen) routeOnboarding(this);
+    else this.requestPending = false;
+  }
+
+  private showTutorialResult(session: OnboardingSession, replay: BattleState | null) {
+    const result = session.result!;
+    const win = result.winner === 'player';
+    const view = onboardingView(store.state);
+    const fighter = view.characters[0];
+    const task = onboardingLootTask(session, fighter);
+    const m = new BattleResultModal(this, { won: win, looting: win, seriesReward: !!result.reward });
+    const w = m.card.innerW;
+    m.renderSummary(`Ходов: ${result.turns} · Кубы Варана: ${result.playerCubes} · Кубы соперника: ${result.enemyCubes}`);
+    const lesson = m.addLesson(resultLesson(session, replay));
+    let y = lesson.y + lesson.height + 12;
+    if (!win) {
+      const retries = retriesLeft(session.run);
+      const retryNote = retries === 0 ? 'Выдан последний повтор.' : `Повтор выдан. После него в запасе ещё ${retries === 1 ? '1 повтор' : `${retries} повтора`}.`;
+      m.resultContent.add(text(this, w / 2, y + 10, retryNote, { size: 15, weight: 700 }).setOrigin(.5, 0));
+      m.addActions({ label: retries ? 'Повторить бой' : 'Последний повтор', onClick: () => void this.tutorialAction('onboardingContinue') });
+      this.showTutorialSkip();
+      return;
+    }
+    if (result.reward) y = this.rewardSection(m.resultContent, w, y, result.reward);
+    const hint = task.lootIndex >= 0 ? 'Нажми на трофей или перетащи его в рюкзак.'
+      : task.trophy ? 'Трофей в твоём рюкзаке.' : 'В этой встрече идём дальше с набором.';
+    const bag = bagSlots(fighter);
+    const slots = battleLootSlots(this, m.resultContent, w, y, m.footerY - 38 - y, {
+      loot: session.loot?.entries ?? [], bag, lesson: { ...task, hint },
+      onTake: (from, to) => void this.tutorialAction('onboardingLootTake', from, to),
+    });
+    const last = session.attempt === 5;
+    const close = m.addActions({
+      label: last ? task.lootIndex >= 0 ? 'Уйти без руны' : 'Завершить серию' : 'Следующий соперник', size: 18,
+      onClick: () => { if (task.canClose) void this.tutorialAction('onboardingLootClose'); },
+    }).setEnabled(task.canClose);
+    if (!task.trophy) {
+      this.showTutorialSkip();
+      return;
+    }
+    const first = session.attempt === 0;
+    const message = task.bagIndex >= 0
+      ? first ? 'Ювелирный набор теперь в твоём рюкзаке. Можно идти к следующему сопернику.'
+        : 'Руна сокрушения в рюкзаке Варана. Заверши серию, чтобы вернуться к бойцу.'
+      : first ? 'Перенеси Ювелирный набор в свой рюкзак. Он откроет ячейку для камня в оружии.'
+        : 'Забери Руну сокрушения. Если уйти без руны, трофей пропадёт.';
+    this.setTutorialGuide(message, () => {
+      const bounds = lesson.getBounds();
+      const targets: TutorialTarget[] = [{ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, interactive: false }];
+      if (task.lootIndex >= 0) {
+        targets.push(slots.lootCells[task.lootIndex].hit.getBounds());
+        slots.bagCells.forEach((s, i) => { if (!bag[i]) targets.push(s.hit.getBounds()); });
+      } else if (task.bagIndex >= 0) {
+        const { x, y, width, height } = slots.bagCells[task.bagIndex].hit.getBounds();
+        targets.push({ x, y, width, height, interactive: false });
+      }
+      if (task.canClose) targets.push(close.hit.getBounds());
+      return targets;
+    });
   }
 
   /** Меню боя (бургер / ESC): пауза, скорость, сдаться, выйти. */
@@ -1088,11 +1273,15 @@ export class BattleScene extends BaseScene {
     }
     this.artifactFx.setSources([]);
     this.refreshIndicator();
-    this.settle();
+    if (!this.tutorial) this.settle();
     // проигравший рассыпается; окно итога — когда он осыплется, с паузой
     const loser = this.b.over?.winner === 'player' ? 'enemy' : 'player';
     const crumble = this.sides[loser].view.playCrumble(CRUMBLE_MS[this.speed]);
-    this.time.delayedCall(crumble + RESULT_PAUSE_MS[this.speed], () => this.sys.isActive() && this.showResult());
+    this.time.delayedCall(crumble + RESULT_PAUSE_MS[this.speed], () => {
+      if (!this.sys.isActive()) return;
+      if (this.tutorial) this.finishTutorialBattle();
+      else this.showResult();
+    });
   }
 
   /** Подвести итог боя в серии: поломки бойца, лут или потери. Один раз. */
@@ -1133,15 +1322,18 @@ export class BattleScene extends BaseScene {
     const pend = this.rival ? store.state.pvpPending : null;
     const ratingNote = this.rival && pend ? ` · рейтинг ${pend.delta > 0 ? '+' : ''}${pend.delta} → ${Math.max(0, this.rival.myRating + pend.delta)}` : '';
     m.renderSummary(`${reason} · ходов: ${this.b.turn} · кубы бойца: ${p.aliveBlocks}/${p.blocks.length}${ratingNote}`);
+    const lesson = this.practiceFocus && focusResult(this.practiceFocus, this.b.log);
+    const afterLesson = lesson ? 110 + m.addLesson(lesson).height : 102;
+    const defeatTip = !win && !this.test && battleGraphics().showTips ? arenaTip('defeat', this.b.seed) : undefined;
     if (win && out) {
-      const y = out.reward ? this.rewardSection(body, w, 102, out.reward) : 102;
+      const y = out.reward ? this.rewardSection(body, w, afterLesson, out.reward) : afterLesson;
       const bagsBottom = by - (out.reward ? 84 : 56);
       this.lootSection(body, w, y, bagsBottom - y);
       if (out.reward) {
-        add(text(this, 0, bagsBottom + 8, 'Серия окончена. Все кубы и заряды зелий восстановлены. Лут забери в рюкзак до выхода.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
+        add(text(this, 0, bagsBottom + 8, 'Серия окончена. Все кубы восстановлены. Лут забери в рюкзак до выхода.', { size: 13, color: COLOR.inkQuiet, wrap: w }));
       }
     } else if (out?.lostCharacter !== undefined) {
-      m.addCharacterLoss(out.lostCharacter, this.rival?.name);
+      m.addDefeatTip(defeatTip, m.addCharacterLoss(out.lostCharacter, this.rival?.name));
     } else {
       const lines: Array<[string, string]> = [];
       if (!win && out?.retry) {
@@ -1152,7 +1344,7 @@ export class BattleScene extends BaseScene {
         lines.push(['Сохранено', 'Боец, его снаряжение и содержимое рюкзака.']);
         if (this.mode === 'bots' && !this.surrenderedRun) lines.push(['', `Попытки закончились (${seriesRetries()} из ${seriesRetries()}).`]);
       } else lines.push(['', 'Бой вне серии — итог не сохраняется.']);
-      m.addNotes(lines);
+      m.addDefeatTip(defeatTip, m.addNotes(lines, afterLesson));
     }
     if (win && out && this.loot.length) {
       add(text(this, w / 2, by - 44, 'Незабранный лут пропадёт.', { size: 12, color: COLOR.lose }).setOrigin(0.5, 0));
@@ -1208,69 +1400,30 @@ export class BattleScene extends BaseScene {
    */
   /** Награда серии — ячейками по центру под заголовком, как лут; она уже в инвентаре, ячейки только показывают. */
   private rewardSection(body: Phaser.GameObjects.Container, w: number, y0: number, reward: SeriesReward): number {
-    const entries = [{ itemId: CUBE_ID, count: reward.cubes }, ...reward.items].filter((e) => hasItem(e.itemId) && e.count > 0);
+    const entries = rewardEntries(reward).filter((e) => hasItem(e.itemId) && e.count > 0);
     body.add(text(this, w / 2, y0, 'СЕРИЯ ПРОЙДЕНА · НАГРАДА УЖЕ В ИНВЕНТАРЕ', { size: 12, weight: 700, color: COLOR.win, letterSpacing: 1 }).setOrigin(0.5, 0));
     const top = y0 + 20;
-    const left = (w - (entries.length * LOOT_CELL + (entries.length - 1) * LOOT_GAP)) / 2;
+    const size = Math.floor(Math.min(LOOT_CELL, (w - (entries.length - 1) * LOOT_GAP) / Math.max(1, entries.length)));
+    const left = (w - (entries.length * size + (entries.length - 1) * LOOT_GAP)) / 2;
     entries.forEach((e, k) => {
       const it = getItem(e.itemId);
-      const slot = new Slot(this, left + LOOT_CELL / 2 + k * (LOOT_CELL + LOOT_GAP), top + LOOT_CELL / 2, {
-        size: LOOT_CELL,
+      const slot = new Slot(this, left + size / 2 + k * (size + LOOT_GAP), top + size / 2, {
+        size,
         tooltip: () => ({ title: `${it.name} ×${e.count}`, note: `${itemDescription(it)}\n\nНаграда за серию — уже в инвентаре.` }),
       });
-      slot.setContent(createItemIcon(this, it, LOOT_CELL - 18), e.count);
+      slot.setContent(createItemIcon(this, it, Math.round(size * .72)), e.count);
       body.add(slot);
     });
-    return top + LOOT_CELL + 12;
+    return top + size + 12;
   }
 
   private lootSection(body: Phaser.GameObjects.Container, w: number, y: number, h: number) {
-    const loot = this.loot;
-    const c = store.state.characters.find((x) => x.uid === this.data_.charUid);
-    const bag = c ? bagSlots(c) : [];
-    const layout = battleLootBags(this, body, w, y, h, {
-      loot: loot.length, capacity: bag.length, used: bag.filter(Boolean).length,
-    }, 'Кликни или перетащи предмет в свой рюкзак.');
-    const size = layout.cell;
-    const iconSize = Math.round(size * 0.69);
-    const tooltipOf = (e: { itemId: string; level?: number }) => {
-      const it = itemOf(e);
-      return withUpgrade({ title: it.name, rows: itemRows(it).map((r) => [r.label, r.value, r.color] as [string, string, string?]), note: itemDescription(it) } as TooltipContent, it);
-    };
-    const take = (k: number, cell?: number) => {
-      if (!store.act('lootTake', k, cell)) this.cameras.main.shake(100, 0.002);
-    };
-    const lootCells = loot.map((e, k) => {
-      const it = itemOf(e);
-      const { x, y } = layout.position('opponent', k);
-      const slot = new Slot(this, x, y, { size, alternate: true, tooltip: () => tooltipOf(e), onClick: () => take(k) });
-      slot.setContent(createItemIcon(this, it, iconSize), e.count).setItemGems(it);
-      body.add(slot);
-      return slot;
+    const c = store.state.characters.find(x => x.uid === this.data_.charUid);
+    battleLootSlots(this, body, w, y, h, {
+      loot: this.loot, bag: c ? bagSlots(c) : [],
+      onTake: (from, to) => { if (!store.act('lootTake', from, to)) this.cameras.main.shake(100, 0.002); },
+      onMove: (from, to) => store.act('moveInBag', this.data_.charUid, from, to),
+      onDrop: (from) => store.act('lootDrop', from),
     });
-
-    // Выложенное из рюкзака можно забрать обратно до выхода с экрана.
-    const drop = (k: number) => store.act('lootDrop', k);
-    const bagCells = bag.map((e, k) => {
-      const { x, y } = layout.position('player', k);
-      const slot = new Slot(this, x, y, {
-        size, alternate: true, tooltip: () => {
-          if (!e) return null;
-          const tip = tooltipOf(e);
-          return { ...tip, note: `${tip.note ?? ''}\n× или перетащи к луту врага — выбросить.`.trim() };
-        },
-      });
-      if (e) slot.setContent(createItemIcon(this, itemOf(e), iconSize), e.count).setItemGems(itemOf(e));
-      body.add(slot);
-      if (e) body.add(crossButton(this, x + size / 2 - 7, y - size / 2 + 7, () => drop(k), 'Выбросить (ляжет к луту врага)', Math.min(8, size / 6)));
-      return slot;
-    });
-    // Из лута — в выбранную ячейку рюкзака, из рюкзака — переложить или выбросить.
-    enableSlotDrag(this, lootCells, loot.map((e) => itemOf(e)), iconSize, (from, to) => take(from, to), bagCells);
-    enableSlotDrag(this, bagCells, bag.map((e) => (e ? itemOf(e) : null)), iconSize, (from, to) => {
-      if (to < bagCells.length) {
-        if (to !== from) store.act('moveInBag', this.data_.charUid, from, to);
-      } else drop(from);
-    }, [...bagCells, ...lootCells]);
   }
 }

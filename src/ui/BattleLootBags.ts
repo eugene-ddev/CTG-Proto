@@ -1,7 +1,16 @@
 import type Phaser from 'phaser';
+import type { LootEntry } from '../core/arena';
+import { bagSlots, itemOf } from '../core/character';
+import { itemDescription, itemRows } from '../data/labels';
+import { enableSlotDrag } from './bagDrag';
+import { crossButton } from './CrossButton';
+import { createItemIcon } from './ItemIcon';
 import { panel } from './Panel';
+import { Slot } from './Slot';
 import { text } from './text';
 import { WOOD_COLOR } from './theme';
+import type { TooltipContent } from './Tooltip';
+import { withUpgrade } from './upgradeTip';
 
 const COLUMN_GAP = 14;
 const PADDING = 16;
@@ -25,6 +34,61 @@ function fitGrid(w: number, h: number, items: number) {
     if (cell === MAX_CELL) break;
   }
   return { cell, columns };
+}
+
+interface BattleLootSlotsOpts {
+  loot: LootEntry[];
+  bag: ReturnType<typeof bagSlots>;
+  onTake: (from: number, to?: number) => void;
+  onDrop?: (from: number) => void;
+  onMove?: (from: number, to: number) => void;
+  lesson?: { lootIndex: number; bagIndex: number; hint: string };
+}
+
+/** Нажатие берёт предмет в первую подходящую ячейку, перетаскивание указывает конкретную. */
+export function battleLootSlots(scene: Phaser.Scene, body: Phaser.GameObjects.Container, w: number, y: number, h: number,
+  { loot, bag, onTake, onDrop, onMove, lesson }: BattleLootSlotsOpts) {
+  const layout = battleLootBags(scene, body, w, y, h, {
+    loot: loot.length, capacity: bag.length, used: bag.filter(Boolean).length,
+  }, lesson?.hint ?? 'Нажми или перетащи предмет в свой рюкзак.');
+  const size = layout.cell;
+  const iconSize = Math.round(size * .69);
+  const tooltipOf = (entry: LootEntry) => {
+    const it = itemOf(entry);
+    return withUpgrade({ title: it.name, rows: itemRows(it).map(r => [r.label, r.value, r.color] as [string, string, string?]), note: itemDescription(it) } as TooltipContent, it);
+  };
+  const canTake = (i: number) => !lesson || i === lesson.lootIndex;
+  const lootCells = loot.map((entry, i) => {
+    const it = itemOf(entry);
+    const { x, y } = layout.position('opponent', i);
+    const slot = new Slot(scene, x, y, { size, alternate: true, tooltip: () => tooltipOf(entry),
+      onClick: canTake(i) ? () => onTake(i) : undefined });
+    slot.setContent(createItemIcon(scene, it, iconSize), entry.count).setItemGems(it);
+    if (lesson) slot.setAlpha(canTake(i) ? 1 : .45).setSelected(canTake(i));
+    body.add(slot);
+    return slot;
+  });
+  const bagCells = bag.map((entry, i) => {
+    const { x, y } = layout.position('player', i);
+    const slot = new Slot(scene, x, y, { size, alternate: true, tooltip: () => {
+      if (!entry) return null;
+      const tip = tooltipOf(entry);
+      return onDrop ? { ...tip, note: `${tip.note ?? ''}\n× или перетащи к луту врага — выбросить.`.trim() } : tip;
+    } });
+    if (entry) slot.setContent(createItemIcon(scene, itemOf(entry), iconSize), entry.count).setItemGems(itemOf(entry));
+    if (lesson?.bagIndex === i) slot.setSelected(true);
+    body.add(slot);
+    if (entry && onDrop) body.add(crossButton(scene, x + size / 2 - 7, y - size / 2 + 7, () => onDrop(i),
+      'Выбросить (ляжет к луту врага)', Math.min(8, size / 6)));
+    return slot;
+  });
+  enableSlotDrag(scene, lootCells, loot.map((e, i) => canTake(i) ? itemOf(e) : null), iconSize, onTake, bagCells,
+    lesson ? (_, to) => !bag[to] : undefined);
+  if (onDrop && onMove) enableSlotDrag(scene, bagCells, bag.map(e => e && itemOf(e)), iconSize, (from, to) => {
+    if (to >= bagCells.length) onDrop(from);
+    else if (to !== from) onMove(from, to);
+  }, [...bagCells, ...lootCells]);
+  return { lootCells, bagCells };
 }
 
 /** Два рюкзака в окне победы, с одинаковыми ячейками даже при разной вместимости. */

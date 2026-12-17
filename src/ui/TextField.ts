@@ -189,12 +189,14 @@ export class TextField extends Phaser.GameObjects.Container {
     if (!el || !this.scene) return;
     const canvas = this.scene.game.canvas;
     const rect = canvas.getBoundingClientRect();
-    const k = rect.width / this.scene.scale.gameSize.width;
+    const scaleX = rect.width / this.scene.scale.gameSize.width;
+    const scaleY = rect.height / this.scene.scale.gameSize.height;
     const m = this.getWorldTransformMatrix();
-    el.style.left = `${Math.round(rect.left + m.tx * k)}px`;
-    el.style.top = `${Math.round(rect.top + m.ty * k)}px`;
-    el.style.width = `${Math.max(1, Math.round(this.width * k))}px`;
-    el.style.height = `${Math.max(1, Math.round(this.height * k))}px`;
+    const { scrollX, scrollY } = this.scene.cameras.main;
+    el.style.left = `${Math.round(rect.left + (m.tx - scrollX) * scaleX)}px`;
+    el.style.top = `${Math.round(rect.top + (m.ty - scrollY) * scaleY)}px`;
+    el.style.width = `${Math.max(1, Math.round(this.width * m.a * scaleX))}px`;
+    el.style.height = `${Math.max(1, Math.round(this.height * m.d * scaleY))}px`;
     if (el.value !== this.value) el.value = this.value;
     if (document.activeElement === el && force) {
       this.refocusing = true;

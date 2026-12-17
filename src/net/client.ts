@@ -36,7 +36,7 @@ type SessionFields = { token: string; refresh_token: string; expires_at: number;
 };
 
 /** Версия протокола клиент ↔ сервер: меняется вместе с несовместимыми изменениями RPC. */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export interface DevToolsFlags {
   uiKit: boolean;

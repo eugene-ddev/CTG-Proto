@@ -1,11 +1,11 @@
 // Боец в 3D-бою: модель из кубов, оружие в слотах, клипы ударов, отдача, уворот, рассыпание.
 // Внутри группы unity координаты — как в чертежах (Unity: X вправо, Y вверх, Z вперёд); зеркало по Z переводит их в three.js.
 import {
-  BackSide, BufferGeometry, Color, DoubleSide, Group, InstancedMesh, LinearSRGBColorSpace, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  BackSide, Box3, BufferGeometry, Color, DoubleSide, Group, InstancedMesh, LinearSRGBColorSpace, LineBasicMaterial, LineSegments, Matrix4, Mesh,
   MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Quaternion, ShaderMaterial, SphereGeometry, Vector3,
 } from 'three';
 import type { ArtifactEffect, BlockGeometry, CharacterBlueprintSlot, EffectId, ItemModel, Vec3 } from '../data/types';
-import { ARTIFACT_BLOCK_GLOW, ARTIFACT_GLOW, EFFECT_TINT, IDLE_KEYS, IDLE_PERIOD_MS, REFLECTION_SWEEP_MS, SLOT_SCALE, battleArtifactScale, samplePose, type ArtifactBlockGlow } from '../render/anim';
+import { ARTIFACT_BLOCK_GLOW, ARTIFACT_GLOW, ARTIFACT_RETURN_MS, EFFECT_TINT, IDLE_KEYS, IDLE_PERIOD_MS, REFLECTION_SWEEP_MS, SLOT_SCALE, idleItemPose, sampleArtifactMotion, samplePose, type ActiveArtifact, type ArtifactBlockGlow } from '../render/anim';
 import { eulerMatrix, quatMatrix, type Mat3 } from '../render/iso';
 import { isWeaponSteel } from '../render/weaponElements';
 import { statusElementBands, type StatusBand } from '../render/elementalContours';
@@ -205,7 +205,7 @@ export class Fighter3D {
   private hitPatternDuration = 0;
   private readonly rigs = new Map<number, SlotRig>();
   private readonly actions = new Map<number, Action>();
-  private readonly activeArtifacts = new Map<number, ArtifactEffect['kind']>();
+  private readonly activeArtifacts = new Map<number, ActiveArtifact>();
   private weaponBoosted = false;
   private artifactBlockGlows?: {
     materials: Map<ArtifactBlockGlow, ShaderMaterial>;
@@ -300,6 +300,13 @@ export class Fighter3D {
           glowBlocks.push(mesh);
         }
       }
+      const base = new Vector3(0, (bottom + (top - bottom) * 0.58) * model.scale, 0);
+      if (slot.type === 'Artifact' && blocks.length) {
+        const bounds = new Box3().setFromObject(inner, true);
+        const center = bounds.getCenter(base);
+        inner.position.set(-center.x, -bounds.min.y, -center.z);
+        base.set(0, (bounds.max.y - bounds.min.y) / 2, 0);
+      }
       const effects = slotEffects?.some((effect) => effect !== 'shield') ? new WeaponFx(arena.fx, inner, model.blocks, blocks, slotEffects, this.t0) : undefined;
       pose.add(inner);
       holder.add(pose);
@@ -307,7 +314,7 @@ export class Fighter3D {
       this.rigs.set(k, {
         slot, holder, pose, model, tint, glowBlocks, blocks, effects,
         tip: new Vector3(0, top * model.scale, 0),
-        base: new Vector3(0, (bottom + (top - bottom) * 0.58) * model.scale, 0),
+        base,
       });
     });
     arena.scene.add(this.root);
@@ -326,6 +333,15 @@ export class Fighter3D {
   /** Направление «вперёд» бойца в мире. */
   get forward(): Vector3 {
     return new Vector3(this.facing, 0, 0);
+  }
+
+  get isAnimating(): boolean {
+    return this.actions.size > 0 || this.evade !== undefined || this.crumbled;
+  }
+
+  /** Смещение от выпада вдоль заданной мировой оси. */
+  lungeAlong(axis: Vector3): number {
+    return v1.copy(this.bodyOffset).applyQuaternion(this.root.quaternion).dot(axis);
   }
 
   /** Экранная X центра бойца (для подписей над ним). */
@@ -447,9 +463,12 @@ export class Fighter3D {
     return this.body.localToWorld(new Vector3(0, 0, -along * this.halfLength)).setY(0.05);
   }
 
-  /** Срабатывание артефакта: подпрыгивает, увеличивается, вспышка и кольца. */
+  /** Срабатывание артефакта: взлетает, вращается, увеличивается, вспышка и кольца. */
   playArtifact(slot: number, dur: number, color: number) {
-    this.actions.set(slot, { kind: 'artifact', slot, start: this.arena.now, dur, color, chained: false, reach: new Vector3(), aimY: 0 });
+    const start = this.arena.now;
+    this.actions.set(slot, { kind: 'artifact', slot, start, dur, color, chained: false, reach: new Vector3(), aimY: 0 });
+    const active = this.activeArtifacts.get(slot);
+    if (active) active.spinStart = start + dur;
     const rig = this.rigs.get(slot);
     if (rig) {
       this.root.updateMatrixWorld(true);
@@ -462,11 +481,8 @@ export class Fighter3D {
   }
 
   setArtifactActive(slot: number, kind: ArtifactEffect['kind'] | null) {
-    if (kind) this.activeArtifacts.set(slot, kind);
-    else {
-      this.activeArtifacts.delete(slot);
-      if (this.actions.get(slot)?.kind === 'artifact') this.actions.delete(slot);
-    }
+    if (kind) this.activeArtifacts.set(slot, { kind, spinStart: this.arena.now });
+    else this.activeArtifacts.delete(slot);
     const rig = this.rigs.get(slot);
     for (const mesh of rig?.glowBlocks ?? []) {
       mesh.material.emissive.set(kind ? ARTIFACT_GLOW[kind] : 0x000000);
@@ -626,6 +642,7 @@ export class Fighter3D {
       fx.sparksAt(at, 0xffffff, 6, { dir, speed: 20, cone: 0.15, life: [0.1, 0.2] });
       return;
     }
+    this.arena.panToHit(this.home, outcome === 'shield' ? 0.55 : 0.72 + 0.28 * Math.min(1, weight));
     if (outcome === 'shield') {
       const centre = v1.copy(this.root.position).setY(1.4);
       fx.ring(centre, 0x7fb8ff, 2.5, this.halfLength + 2.5, 0.35, new Vector3(0, 0.3, 1), 0.7);
@@ -872,13 +889,14 @@ export class Fighter3D {
   // ───────────── кадр ─────────────
 
   private idlePose(slot: number, rig: SlotRig) {
-    const phase = ((((this.arena.now - this.t0) / IDLE_PERIOD_MS + slot * 0.21) % 1) + 1) % 1;
+    const elapsed = this.arena.now - this.t0;
     if (rig.slot.type === 'Artifact') {
       // Слоты развёрнуты к сопернику, а лицевая сторона артефакта — к камере.
       restQ.setFromAxisAngle(UP, -this.facing * 62 * DEG);
-      restP.set(0, 0.15 * Math.sin(phase * Math.PI * 2), 0);
+      restP.set(...idleItemPose(true, slot, elapsed).pos);
       return;
     }
+    const phase = ((((elapsed / IDLE_PERIOD_MS + slot * 0.21) % 1) + 1) % 1);
     const pose = samplePose(IDLE_KEYS, phase);
     restQ.setFromRotationMatrix(setFromMat3(tmpM, eulerMatrix(pose.rot), 1, [0, 0, 0]));
     restP.set(...pose.pos);
@@ -917,7 +935,8 @@ export class Fighter3D {
           hit();
         }
       }
-      if (u >= 1 && this.actions.get(a.slot) === a) this.actions.delete(a.slot);
+      const returnMs = a.kind === 'artifact' && !this.activeArtifacts.has(a.slot) ? ARTIFACT_RETURN_MS : 0;
+      if (now >= a.start + a.dur + returnMs && this.actions.get(a.slot) === a) this.actions.delete(a.slot);
     }
 
     // Тело ведёт самый дальний рывок и самый высокий подъём из текущих клипов.
@@ -978,6 +997,7 @@ export class Fighter3D {
     for (const [k, rig] of this.rigs) {
       this.idlePose(k, rig);
       const a = this.actions.get(k);
+      const base = rig.slot.scale ?? SLOT_SCALE;
       let scale = 1, lift = 0;
       if (a?.kind === 'attack' && a.clip) {
         const u = (now - a.start) / a.dur;
@@ -991,16 +1011,18 @@ export class Fighter3D {
         rig.pose.position.copy(restP);
         if (rig.slot.type === 'Artifact') {
           const active = this.activeArtifacts.get(k);
-          const bump = a?.kind === 'artifact' ? Math.sin(Math.PI * Math.min(1, (now - a.start) / a.dur)) : 0;
-          scale = active ? battleArtifactScale(true, bump) : 1 + 0.35 * bump;
-          lift = (active ? 0.25 : 0) + 1.4 * bump;
+          const motion = sampleArtifactMotion(now, restP.y * base, active, a?.kind === 'artifact' ? a : undefined);
+          const { bump } = motion;
+          scale = motion.scale;
+          lift = motion.lift;
+          rig.pose.position.y = 0;
+          rig.pose.quaternion.multiply(tmpQ.setFromAxisAngle(UP, motion.yaw * DEG));
           for (const mesh of rig.glowBlocks) {
-            mesh.material.emissive.set(active ? ARTIFACT_GLOW[active] : a?.color ?? 0x000000);
+            mesh.material.emissive.set(active ? ARTIFACT_GLOW[active.kind] : a?.color ?? 0x000000);
             mesh.material.emissiveIntensity = active ? 0.5 + 0.16 * Math.sin(now / 145 + k) + 0.35 * bump : 0.8 * bump;
           }
         }
       }
-      const base = rig.slot.scale ?? SLOT_SCALE;
       rig.holder.scale.set((rig.slot.isLeftHand ? -base : base) * scale, base * scale, base * scale);
       rig.holder.position.set(rig.slot.pos[0], rig.slot.pos[1] + lift, rig.slot.pos[2]);
     }

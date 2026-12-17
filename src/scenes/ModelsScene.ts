@@ -14,13 +14,15 @@ import { Button } from '../ui/Button';
 import { adjacentPart, rotateModelPart, type ModelAxis } from '../ui/modelDraft';
 import { Card, dottedLine } from '../ui/Panel';
 import { text } from '../ui/text';
-import { COLOR, STAT_COLOR } from '../ui/theme';
+import { SCREEN_CONTENT_BOTTOM, STAT_COLOR } from '../ui/theme';
 import { VoxelView } from '../ui/VoxelView';
 
 const LEVELS = [1, 2, 3];
 const DRAFT_PREFIX = 'ctg-model-draft:';
 const CUSTOM_DRAFT = 'custom';
 const TOOL_LABEL = { select: 'Выбрать деталь', cube: 'Куб', triangle: 'Сегмент' };
+const PANEL_Y = 150;
+const PANEL_H = SCREEN_CONTENT_BOTTOM - PANEL_Y;
 type ModelTool = keyof typeof TOOL_LABEL;
 
 interface ModelDraft {
@@ -42,7 +44,7 @@ function isModelPart(value: unknown): value is BlockGeometry {
     && (b.opacity === undefined || (Number.isFinite(b.opacity) && b.opacity >= 0 && b.opacity <= 1));
 }
 
-/** Собранный боец игрока по этому чертежу — его кубы показывают настоящую раскраску по статам. */
+/** Собранный боец игрока по этому чертежу — его кубы показывают настоящую раскраску по характеристикам. */
 const ownerOf = (bp: Blueprint) => (bp.kind === 'character' ? store.state.characters.find((c) => c.blueprintId === bp.id) : undefined);
 
 /**
@@ -97,13 +99,13 @@ export class ModelsScene extends BaseScene {
     this.draft = undefined;
 
     // тип чертежа (2 ряда по 3) и список чертежей этого типа
-    this.list = new Card(this, 40, 150, 300, 540, { title: 'Чертежи' });
+    this.list = new Card(this, 40, PANEL_Y, 300, PANEL_H, { title: 'Чертежи', transparent: true });
     this.kindChips.clear();
     const kinds = (Object.keys(BLUEPRINT_KIND_LABEL) as BlueprintKind[]).filter((kind) => ROTATION_BLUEPRINTS().some((b) => b.kind === kind));
     kinds.forEach((kind, i) => {
       const perRow = kinds.length <= 4 ? kinds.length : 3;
       const t = textTab(this, (i % perRow) * (this.list.innerW / perRow), Math.floor(i / perRow) * 24,
-        BLUEPRINT_KIND_LABEL[kind], 15, () => this.showKind(kind));
+        BLUEPRINT_KIND_LABEL[kind], 15, () => this.showKind(kind), this.contentSurface);
       this.list.content.add(t);
       this.kindChips.set(kind, t);
     });
@@ -114,11 +116,11 @@ export class ModelsScene extends BaseScene {
     }));
 
     // сама модель
-    this.viewCard = new Card(this, 360, 150, 560, 540, { title: ' ' });
+    this.viewCard = new Card(this, 360, PANEL_Y, 560, PANEL_H, { transparent: true });
     const arrowY = this.viewCard.innerH - 22;
     const left = new ArrowButton(this, this.viewCard.innerW / 2 - 70, arrowY, -1, () => this.rotate(-1));
     const right = new ArrowButton(this, this.viewCard.innerW / 2 + 70, arrowY, 1, () => this.rotate(1));
-    this.yawText = text(this, this.viewCard.innerW / 2, arrowY, '0°', { kind: 'mono', size: 14, color: COLOR.inkQuiet }).setOrigin(0.5);
+    this.yawText = text(this, this.viewCard.innerW / 2, arrowY, '0°', { kind: 'mono', size: 14, color: this.screenPalette.inkQuiet }).setOrigin(0.5);
     this.chips = this.add.container(0, 0);
     this.startPart = new Button(this, this.viewCard.innerW / 2, (this.viewCard.innerH - 50) / 2 + 10, '', {
       width: 220, height: 46, onClick: () => this.placeFirstPart(),
@@ -126,16 +128,16 @@ export class ModelsScene extends BaseScene {
     this.viewCard.content.add([left, right, this.yawText, this.chips, this.startPart]);
 
     // информация и переключатели
-    const side = new Card(this, 940, 150, 300, 540, { title: 'Модель' });
+    const side = new Card(this, 940, PANEL_Y, 300, PANEL_H, { title: 'Модель', transparent: true });
     this.inspectPane = this.add.container(0, 0);
     side.content.add(this.inspectPane);
-    this.info = text(this, 0, 0, '', { size: 15, wrap: side.innerW });
+    this.info = text(this, 0, 0, '', { surface: this.contentSurface, size: 15, wrap: side.innerW });
     this.info.setLineSpacing(4);
     this.inspectPane.add(this.info);
     this.colorBtn = new Button(this, side.innerW / 2, 222, '', { variant: 'beige', width: side.innerW, height: 44, size: 18, onClick: () => this.toggleColors() });
     this.slotBtn = new Button(this, side.innerW / 2, 274, '', { variant: 'beige', width: side.innerW, height: 44, size: 18, onClick: () => this.toggleSlots() });
-    this.inspectPane.add([this.colorBtn, this.slotBtn, dottedLine(this, 0, 308, side.innerW)]);
-    this.hoverInfo = text(this, 0, 320, '', { kind: 'mono', size: 12, color: COLOR.inkQuiet, wrap: side.innerW });
+    this.inspectPane.add([this.colorBtn, this.slotBtn, dottedLine(this, 0, 308, side.innerW, this.screenPalette.divider)]);
+    this.hoverInfo = text(this, 0, 320, '', { kind: 'mono', size: 12, color: this.screenPalette.inkQuiet, wrap: side.innerW });
     this.hoverInfo.setLineSpacing(3);
     this.inspectPane.add(this.hoverInfo);
     this.createEditor(side);
@@ -158,27 +160,27 @@ export class ModelsScene extends BaseScene {
   }
 
   private showKind(kind: BlueprintKind) {
-    for (const [k, t] of this.kindChips) selectTextTab(t, k === kind);
+    for (const [k, t] of this.kindChips) selectTextTab(t, k === kind, this.contentSurface);
     this.listRows.removeAll(true);
     this.rows.clear();
-    const items = ROTATION_BLUEPRINTS().filter((b) => b.kind === kind);
+    const items = ROTATION_BLUEPRINTS().filter((b) => b.kind === kind && (b.kind !== 'weapon' || !b.craftLevel));
     items.forEach((bp, i) => {
       const y = i * 24;
-      const row = textControl(this, 0, y, bp.name, { size: 15, wrap: this.list.innerW - 30, onClick: () => this.select(bp) });
-      row.on('pointerover', () => row !== this.rows.get(this.current?.id) && row.setColor(COLOR.inkQuiet));
-      row.on('pointerout', () => row !== this.rows.get(this.current?.id) && row.setColor(COLOR.ink));
+      const row = textControl(this, 0, y, bp.name, { surface: this.contentSurface, size: 15, wrap: this.list.innerW - 30, onClick: () => this.select(bp) });
+      row.on('pointerover', () => row !== this.rows.get(this.current?.id) && row.setColor(this.screenPalette.inkQuiet));
+      row.on('pointerout', () => row !== this.rows.get(this.current?.id) && row.setColor(this.screenPalette.ink));
       this.listRows.add(row);
       const locked = !isUnlocked(store.state, bp.id);
-      this.listRows.add(text(this, this.list.innerW, y + 1, locked ? `закрыт · ${blueprintCost(bp)}` : String(blueprintCost(bp)), { kind: 'mono', size: 12, color: COLOR.inkQuiet }).setOrigin(1, 0));
+      this.listRows.add(text(this, this.list.innerW, y + 1, locked ? `закрыт · ${blueprintCost(bp)}` : String(blueprintCost(bp)), { kind: 'mono', size: 12, color: this.screenPalette.inkQuiet }).setOrigin(1, 0));
       this.rows.set(bp.id, row);
     });
     this.select(items[0]);
   }
 
   private select(bp: Blueprint) {
-    for (const r of this.rows.values()) r.setColor(COLOR.ink).setFontStyle('');
+    for (const r of this.rows.values()) r.setColor(this.screenPalette.ink).setFontStyle('');
     this.current = bp;
-    this.rows.get(bp.id)?.setColor(COLOR.ink).setFontStyle('bold');
+    this.rows.get(bp.id)?.setColor(this.screenPalette.ink).setFontStyle('bold');
     this.level = 1;
     this.variant = 0;
     this.draft = undefined;
@@ -289,8 +291,8 @@ export class ModelsScene extends BaseScene {
         else this.variant = i;
         if (this.draft) this.openDraft(false);
         else this.show(this.yaw());
-      });
-      selectTextTab(chip, i === active);
+      }, this.contentSurface);
+      selectTextTab(chip, i === active, this.contentSurface);
       return chip;
     });
     const gap = 18;
@@ -308,7 +310,7 @@ export class ModelsScene extends BaseScene {
     const block = this.blocks[i];
     const lines = [`БЛОК #${i}`, `форма  ${TOOL_LABEL[block.shape].toLowerCase()}`, `поз    ${block.pos.join(', ')}`, `пов    ${block.rot.join(', ')}`];
     const owner = ownerOf(this.current);
-    if (owner && this.colored()) lines.push(`стата  ${STAT_LABEL[owner.blockStats[i]]}`);
+    if (owner && this.colored()) lines.push(`характеристика  ${STAT_LABEL[owner.blockStats[i]]}`);
     this.hoverInfo.setText(lines.join('\n'));
   }
 
@@ -323,10 +325,10 @@ export class ModelsScene extends BaseScene {
       pane.add(b);
       return b;
     };
-    this.draftTitle = text(this, 0, 0, '', { size: 15, weight: 700, wrap: w });
-    this.editHint = text(this, 0, 133, '', { size: 12, color: COLOR.inkQuiet, wrap: w });
-    this.partInfo = text(this, 0, 187, '', { kind: 'mono', size: 12, wrap: w });
-    pane.add([this.draftTitle, this.editHint, dottedLine(this, 0, 176, w), this.partInfo]);
+    this.draftTitle = text(this, 0, 0, '', { surface: this.contentSurface, size: 15, weight: 700, wrap: w });
+    this.editHint = text(this, 0, 133, '', { size: 12, color: this.screenPalette.inkQuiet, wrap: w });
+    this.partInfo = text(this, 0, 187, '', { surface: this.contentSurface, kind: 'mono', size: 12, wrap: w });
+    pane.add([this.draftTitle, this.editHint, dottedLine(this, 0, 176, w, this.screenPalette.divider), this.partInfo]);
 
     this.toolButtons.clear();
     this.toolButtons.set('select', button(w / 2, 66, w, TOOL_LABEL.select, () => this.setTool('select')));

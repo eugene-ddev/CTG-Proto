@@ -30,6 +30,18 @@ describe('контекст сборки', () => {
     expect(st.inventory.some((e) => e.itemId === 'rustySword')).toBe(false);
   });
 
+  it.each(['bp-pouch', 'bp-rucksack', 'bp-rucksack-large', 'bp-rucksack-huge'])('сборка %s выдаёт рюкзак для его ячейки', (id) => {
+    const { s, uid } = fresh();
+    const bp = getBlueprint(id);
+    if (bp.kind !== 'bag') throw new Error(id);
+    const target = { charUid: uid, slot: 'rucksack' as const };
+    expect(targetFit(s, target, getItem('rustySword'))).toBeNull();
+    const crafted = completeCraft(addItem(s, 'cube-leather', 10, 500), bp, { manual: true, maxStack })!.state;
+    const result = applyTarget(crafted, target, bp.itemId)!;
+    expect(result.characters[0].rucksack?.itemId).toBe(bp.itemId);
+    expect(result.inventory.filter(e => e.itemId === 'pouch')).toHaveLength(1);
+  });
+
   it('во встроенный рюкзак — снаряжение; зелье в ячейку не подходит', () => {
     const { s, uid } = fresh();
     const t = { charUid: uid, bagCell: 0 };

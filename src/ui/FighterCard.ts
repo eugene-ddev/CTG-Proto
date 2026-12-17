@@ -1,9 +1,9 @@
 import type Phaser from 'phaser';
 import { THRESHOLDS, critOf, dodgeOf, hasAliveCube, isDisabled, perkOf, slotDamageValue, type Fighter } from '../core/battle';
-import { armorAbsorb } from '../core/character';
+import { armorAbsorb, statValue } from '../core/character';
 import { getBlueprint } from '../data/catalog';
-import type { CharacterBlueprint } from '../data/types';
-import { itemDescription, itemRows, STAT_SHORT } from '../data/labels';
+import { STATS, type CharacterBlueprint } from '../data/types';
+import { itemDescription, itemRows, STAT_LABEL, STAT_SHORT } from '../data/labels';
 import { skinColorOf, skinPatternOf } from '../data/skins';
 import { FACE_LEFT, FACE_RIGHT } from '../render/anim';
 import { Button } from './Button';
@@ -17,7 +17,7 @@ import { ScrollArea } from './ScrollArea';
 import { Slot } from './Slot';
 import { COMBAT_STAT_DESCRIPTION, combatStatRow } from './StatInfo';
 import { text } from './text';
-import { COLOR, STAT_COLOR, WOOD_COLOR, WOOD_STAT_COLOR, usesWoodTheme } from './theme';
+import { STAT_COLOR, WOOD_STAT_COLOR, surfacePalette, usesWoodTheme } from './theme';
 import { attachTooltip, Tooltip } from './Tooltip';
 import { withUpgrade } from './upgradeTip';
 import { weaponRow } from './WeaponRow';
@@ -28,6 +28,7 @@ export interface FighterInfoAction {
   label: string;
   enabled?: boolean;
   onClick: () => void;
+  onButton?: (button: Button) => void;
 }
 
 interface FighterCardOptions {
@@ -36,12 +37,14 @@ interface FighterCardOptions {
   modelTopInset?: number;
 }
 
+const emptyHandTip = {
+  title: 'Пустая рука',
+  note: 'Кулаком бьёт, только если оружия нет ни в одной руке.',
+};
+
 function slotTip(sl: Fighter['slots'][number]) {
   const { item } = sl;
-  if (!item) return {
-    title: sl.type === 'Hand' ? 'Пустая рука' : 'Пустой слот артефакта',
-    note: sl.type === 'Hand' ? 'Кулаком бьёт, только если оружия нет ни в одной руке.' : undefined,
-  };
+  if (!item) return sl.type === 'Hand' ? emptyHandTip : null;
   return withUpgrade({ title: item.name, rows: itemRows(item, sl.artifact?.settings).map((r) => [r.label, r.value, r.color] as [string, string, string?]), note: itemDescription(item) }, item);
 }
 
@@ -51,14 +54,14 @@ export function fighterCard(
   f: Fighter, name: string, onPick: (index: number) => void, { inRucksack = false, modelTopInset = 0 }: FighterCardOptions = {},
 ) {
   const wood = usesWoodTheme(scene);
-  const palette = wood ? WOOD_COLOR : COLOR;
+  const palette = surfacePalette(scene, 'arena');
   const statColors = wood ? WOOD_STAT_COLOR : STAT_COLOR;
   const disabled = f.side === 'enemy' ? THRESHOLDS.stats.filter((stat) => isDisabled(f, stat)) : [];
   const aside = `${f.aliveBlocks} куб.${disabled.length ? ` · откл.: ${disabled.map((stat) => STAT_SHORT[stat]).join(', ')}` : ''}`;
   const root = scene.add.container(x, 0);
   parent.add(root);
   const asideText = text(scene, width, 11, aside.toUpperCase(), { size: 12, color: palette.inkQuiet, letterSpacing: 0.7 }).setOrigin(1, 0.5);
-  root.add([panelHeading(scene, 0, 11, name, { width: width - asideText.width - 16 }), asideText, dottedLine(scene, 0, 28, width)]);
+  root.add([panelHeading(scene, 0, 11, name, { width: width - asideText.width - 16, surface: 'arena' }), asideText, dottedLine(scene, 0, 28, width, palette.divider)]);
   const top = 40;
   const gap = 18;
   const modelW = Math.round(width / 2);
@@ -116,15 +119,17 @@ export function fighterCard(
     const detailsH = height - top;
     const actionH = 40;
     const footerH = actions.length ? actionH + 6 : 0;
-    const info = new ScrollArea(scene, 0, infoY, infoW - 14, detailsH - infoY - footerH);
+    const info = new ScrollArea(scene, 0, infoY, infoW - 14, detailsH - infoY - footerH, false, 'arena');
     details.add(info);
     if (actions.length) {
       const gap = 8;
       const actionW = (infoW - gap * (actions.length - 1)) / actions.length;
-      actions.forEach(({ label, enabled, onClick }, i) => {
-        details.add(new Button(scene, actionW / 2 + i * (actionW + gap), detailsH - actionH / 2, label, {
+      actions.forEach(({ label, enabled, onClick, onButton }, i) => {
+        const button = new Button(scene, actionW / 2 + i * (actionW + gap), detailsH - actionH / 2, label, {
           variant: 'beige', width: actionW, height: actionH, size: 16, onClick,
-        }).setEnabled(enabled ?? true));
+        }).setEnabled(enabled ?? true);
+        details.add(button);
+        onButton?.(button);
       });
     }
     return info;
@@ -133,25 +138,26 @@ export function fighterCard(
     view.setVisible(visible);
     for (const { cell } of gear) cell.setVisible(visible);
   };
-  return { root, view, stage, gear, showInfo, setStageVisible, showSummary: () => fighterSummary(scene, showInfo(), f, bp.name) };
+  const infoArea = { x: details.x, y: top, w: infoW, h: height - top };
+  return { root, view, stage, infoArea, gear, showInfo, setStageVisible, showSummary: () => fighterSummary(scene, showInfo(), f, bp) };
 }
 
-export function emptyFighterSlot(scene: Phaser.Scene, info: ScrollArea, slot: Fighter['slots'][number]) {
-  const { title, note } = slotTip(slot);
-  const label = text(scene, 0, 8, title, { kind: 'display', size: 22, wrap: info.w });
+export function emptyFighterHand(scene: Phaser.Scene, info: ScrollArea) {
+  const { title, note } = emptyHandTip;
+  const label = text(scene, 0, 8, title, { kind: 'display', size: 22, wrap: info.w, surface: 'arena' });
   info.content.add(label);
   const y = label.height + 16;
-  info.layout(note ? y + info.addLines(0, y, note, { size: 14, wrap: info.w }) : y);
+  info.layout(y + info.addLines(0, y, note, { size: 14, wrap: info.w, surface: 'arena' }));
 }
 
-function fighterSummary(scene: Phaser.Scene, info: ScrollArea, f: Fighter, sub: string) {
-  const palette = usesWoodTheme(scene) ? WOOD_COLOR : COLOR;
+function fighterSummary(scene: Phaser.Scene, info: ScrollArea, f: Fighter, bp: CharacterBlueprint) {
+  const palette = surfacePalette(scene, 'arena');
   const stats = info.content;
   const iw = info.w;
-  const subText = text(scene, 0, 0, sub, { size: 13, color: palette.inkQuiet, wrap: iw });
+  const subText = text(scene, 0, 0, bp.name, { size: 13, color: palette.inkQuiet, wrap: iw });
   stats.add(subText);
   let y = subText.height + 8;
-  const divider = (at: number) => scene.add.container(0, at, [dottedLine(scene, 0, 0, iw), scene.add.zone(0, 0, iw, 1).setOrigin(0)]);
+  const divider = (at: number) => scene.add.container(0, at, [dottedLine(scene, 0, 0, iw, palette.divider), scene.add.zone(0, 0, iw, 1).setOrigin(0)]);
   stats.add(divider(y));
   y += 8;
   f.slots.forEach((s) => {
@@ -168,11 +174,27 @@ function fighterSummary(scene: Phaser.Scene, info: ScrollArea, f: Fighter, sub: 
       empty: !a,
       // число ударов — с учётом свойства уровня (кинжал ур. 2–3 бьёт трижды)
       ...(hit ? { damage: dmg, hits: perkOf(s.item).hits ?? a.hits, cooldown: a.cooldown } : a ? { cost: `${a.manaCost} маны` } : {}),
-    });
+    }, 'arena');
     stats.add(made.row);
     y += made.height;
   });
   y += 4;
+  stats.add(divider(y));
+  y += 8;
+  const damaged = f.aliveBlocks < f.blocks.length;
+  stats.add(text(scene, 0, y, damaged ? 'Характеристики · текущие / базовые' : 'Базовые характеристики',
+    { size: 13, weight: 700, color: palette.inkQuiet }));
+  y += 22;
+  const colors = usesWoodTheme(scene) ? WOOD_STAT_COLOR : STAT_COLOR;
+  for (const stat of STATS) {
+    const base = statValue(bp, stat, f.cubeTotals[stat]);
+    const current = statValue(bp, stat, f.cubeTotals[stat] - f.cubeBroken[stat]);
+    const swatch = scene.add.rectangle(6, y + 8, 10, 10, colors[stat]);
+    if (palette.dark && stat === 'Armor') swatch.setStrokeStyle(1, palette.divider);
+    stats.add([swatch, text(scene, 18, y, STAT_LABEL[stat], { size: 13, surface: 'arena' }),
+      text(scene, iw, y, damaged ? `${current} / ${base}` : String(base), { size: 13, kind: 'mono', surface: 'arena' }).setOrigin(1, 0)]);
+    y += 19;
+  }
   stats.add(divider(y));
   y += 8;
   const crit = critOf(f);
@@ -184,8 +206,8 @@ function fighterSummary(scene: Phaser.Scene, info: ScrollArea, f: Fighter, sub: 
     : isDisabled(f, 'Dexterity') ? 'Ловкость отключена: разбито больше половины её кубов.' : undefined;
   const rows = [
     ...(f.side === 'player' && f.aliveBlocks < f.blocks.length
-      ? [{ title: 'Разбито', value: `${f.blocks.length - f.aliveBlocks}`, valueColor: palette.lose,
-        description: 'Между боями кубы можно восстановить встроенными зельями.' }]
+      ? [{ title: 'Разбито', value: `${f.blocks.length - f.aliveBlocks}`, danger: true,
+        description: 'Между боями кубы можно восстановить снаряжёнными зельями.' }]
       : []),
     { title: 'Крит', value: pct(crit), description: COMBAT_STAT_DESCRIPTION.Crit, warning: critOff },
     { title: 'Уворот', value: pct(dodge), description: COMBAT_STAT_DESCRIPTION.Dodge, warning: dodgeOff },
@@ -194,7 +216,7 @@ function fighterSummary(scene: Phaser.Scene, info: ScrollArea, f: Fighter, sub: 
     { title: 'Броня режет', value: pct(armorAbsorb(f.stats.Armor)), description: COMBAT_STAT_DESCRIPTION.Armor },
   ];
   for (const stat of rows) {
-    const { row, height } = combatStatRow(scene, y, iw, stat);
+    const { row, height } = combatStatRow(scene, y, iw, stat, 'arena');
     stats.add(row);
     y += height;
   }

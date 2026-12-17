@@ -1,60 +1,61 @@
-import { VariantChip } from '../ui/VariantChip';
+import { CUBES, cubeEntries, cubeItemId, cubeList, type CubeAmounts } from '../data/cubes';
 import Phaser from 'phaser';
-import { cubeCount } from '../core/state';
+import { itemOf } from '../core/character';
 import { BaseScene } from './BaseScene';
 import { SCENE, type CharactersSceneData, type CraftSceneData } from './keys';
 import { BLUEPRINT_KIND_LABEL, COMBAT, getBlueprint, getItem, hasBlueprint } from '../data/catalog';
 import { STAT_LABEL, STAT_SHORT, variantDescription } from '../data/labels';
-import { STATS, type Blueprint, type BlueprintVariant, type Stat } from '../data/types';
-import { buildOrder, frontier, adjacency } from '../core/build';
-import { layeredStats } from '../core/layout';
-import { canAutoCraft, craftFailure, craftCost, craftResult } from '../core/craft';
+import { STATS, type Blueprint, type BlueprintVariant, type CubeType, type Stat, type VariantBlueprint } from '../data/types';
+import { frontier, adjacency } from '../core/build';
+import { craftFailure, craftCost, craftRecipe, craftResult, craftShortage, craftYield, maxCraftCount } from '../core/craft';
 import { NAME_MAX, validName } from '../core/character';
-import { countsAfterPaint, countsAfterRepaint, defaultCounts, nextStat, totalCount, usedCounts, type StatCounts } from '../core/stats';
+import { countsAfterPaint, countsAfterRepaint, defaultCounts, totalCount, usedCounts, type StatCounts } from '../core/stats';
 import { store } from '../game/store';
-import { applyCharacterEdit, cellCounts, editChanges, editCost, editDelta, editLocked, rebalanceCells, type Cells } from '../core/edit';
-import type { CharacterState } from '../core/state';
+import { practiceBlueprintId, practiceFighter, practiceModuleActive } from '../core/onboardingPractice';
+import { practiceGuide, practiceRequest } from '../game/practiceGuide';
+import { comparisonFighter, practiceEquipRequirement } from '../game/practiceCraftView';
+import { cellCounts, editChanges, editCost, editDelta, editLocked, editRecipe, rebalanceCells, type Cells } from '../core/edit';
+import { itemCount, type CharacterState } from '../core/state';
 import { applyTarget, targetFit, targetLabel } from '../core/craftTarget';
 import { Button } from '../ui/Button';
-import { CraftStage, type CraftPile } from '../ui/CraftStage';
-import { createItemIcon } from '../ui/ItemIcon';
+import { CraftPreview } from '../ui/CraftPreview';
+import { craftResultModal } from '../ui/CraftResultModal';
+import { CRAFT_STAGE_MARGIN, CraftStage } from '../ui/CraftStage';
+import type { CraftCubeOption } from '../ui/CraftCubePanel';
 import { Modal } from '../ui/Modal';
 import { Card, dottedLine, panelHitArea } from '../ui/Panel';
 import { ResourceBar } from '../ui/ResourceBar';
 import { StatAllocator } from '../ui/StatAllocator';
 import { TextField } from '../ui/TextField';
 import { text } from '../ui/text';
-import { WOOD_COLOR as COLOR, GAME_W, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
-import { uiIcon } from '../ui/UiIcon';
+import { WOOD_COLOR as COLOR, GAME_W, SCREEN_CONTENT_BOTTOM, WOOD_STAT_COLOR as STAT_COLOR } from '../ui/theme';
+import { anchorToEdge, contentEdgeOffset, watchViewport } from '../ui/viewport';
 import { GHOST_ACCENT, NEUTRAL_BLOCK, hexToNum, lighten, type BlockLook } from '../ui/VoxelView';
 
 const VARIANT_KEY = (id: string) => `craft.variant.${id}`;
-const AUTO_STEP_MS = 45;
 const PANEL_W = 416;
-const PANEL_X = GAME_W - PANEL_W - 32;
+const PANEL_MARGIN = 32;
+const PANEL_X = GAME_W - PANEL_W - PANEL_MARGIN;
 const PANEL_Y = 88;
-const PANEL_H = 602;
-
-interface BlockFlight {
-  color: number;
-  /** При перекраске старый куб виден до прилёта нового. */
-  previousColor?: number;
-}
+const PANEL_TOGGLE_H = 38;
+const PANEL_H = SCREEN_CONTENT_BOTTOM - PANEL_Y - PANEL_TOGGLE_H - 8;
 
 /**
  * Крафт по чертежу. Сборка начинается с одного куба; доступны только блоки,
  * примыкающие к поставленным. Кубы списываются при получении предмета или создании персонажа.
- * Первая сборка — вручную, после неё у чертежа открывается «Автосборка».
- * У персонажа — панель распределения кубов по статам: поставленный куб берёт стату «кисти».
+ * У персонажа — панель распределения кубов по характеристикам: поставленный куб берёт характеристику «кисти».
  */
 export class CraftScene extends BaseScene {
   private blueprintId?: string;
+  private pickerCharUid?: string;
   private bp?: Blueprint;
   private adj: number[][] = [];
   private placed = new Set<number>();
-  private inFlight = new Map<number, BlockFlight>();
+  private holdingBlock = false;
   private open = new Set<number>();
   private variant?: BlueprintVariant;
+  private activeCube: CubeType | null = null;
+  private itemPreview?: CraftPreview;
   private counts?: StatCounts;
   private assigned = new Map<number, Stat>();
   private allocator?: StatAllocator;
@@ -62,28 +63,21 @@ export class CraftScene extends BaseScene {
   private createBtn?: Button;
   private progress!: ResourceBar;
   private costText!: Phaser.GameObjects.Text;
-  private autoBtn!: Button;
   private resetBtn!: Button;
-  private autoHint!: Phaser.GameObjects.Text;
+  private statusHint!: Phaser.GameObjects.Text;
   private variantText?: Phaser.GameObjects.Text;
-  private chips: Array<{ v: BlueprintVariant; chip: VariantChip }> = [];
-  private busy = false;
   private done = false;
-  private assembledAutomatically = false;
-  /** Сколько штук собрать автосборкой за раз (ручная сборка — всегда одна). */
-  private qty = 1;
-  private qtyText?: Phaser.GameObjects.Text;
-  private qtyMinus?: Button;
-  private qtyPlus?: Button;
+  private guide?: ReturnType<typeof practiceGuide>;
+  private guideStep = '';
 
   // ── изменение готового персонажа (editCharUid) ──
   private editCharUid?: string;
   private editChar?: CharacterState;
-  /** Исходные статы кубов персонажа. */
+  /** Исходные характеристики кубов персонажа. */
   private orig: Stat[] = [];
   /** Разбитые кубы — не меняются. */
   private locked = new Set<number>();
-  /** Текущая модель в редакторе: стата куба или null — убран. */
+  /** Текущая модель в редакторе: характеристика куба или null — убран. */
   private cells: Cells = [];
   private deltaText?: Phaser.GameObjects.Text;
   private confirmBtn?: Button;
@@ -94,24 +88,24 @@ export class CraftScene extends BaseScene {
 
   init(data: CraftSceneData) {
     this.blueprintId = data?.blueprintId;
+    this.pickerCharUid = data?.pickerCharUid;
     this.editCharUid = data?.editCharUid;
   }
 
   create() {
     this.placed = new Set();
-    this.inFlight = new Map();
+    this.holdingBlock = false;
     this.open = new Set();
     this.assigned = new Map();
-    this.chips = [];
-    this.busy = false;
     this.done = false;
-    this.assembledAutomatically = false;
-    // количество для автосборки запоминается по чертежу — «Ещё раз» соберёт столько же
-    this.qty = (this.registry.get(`craft.qty.${this.blueprintId}`) as number | undefined) ?? 1;
+    this.guide = undefined;
+    this.guideStep = '';
     this.stage = undefined;
     this.createBtn = undefined;
     this.allocator = undefined;
     this.variant = undefined;
+    this.activeCube = null;
+    this.itemPreview = undefined;
     this.variantText = undefined;
     this.counts = undefined;
     this.editChar = undefined;
@@ -119,19 +113,26 @@ export class CraftScene extends BaseScene {
     this.bp = this.blueprintId && hasBlueprint(this.blueprintId) ? getBlueprint(this.blueprintId) : undefined;
     this.setupWorkshop(this.bp?.name ?? 'Сборка', `СБОРКА${this.bp ? this.forWhom(this.bp) : ''}`);
     if (!this.bp) return this.noBlueprint();
+    if ('variants' in this.bp) {
+      const saved = this.registry.get(VARIANT_KEY(this.bp.id)) as string | undefined;
+      this.variant = this.bp.variants.find((v) => v.key === saved) ?? this.bp.variants[0];
+    }
     this.adj = adjacency(this.bp.blocks);
     this.updateOpen();
     this.buildStage(this.bp);
     this.buildPanel(this.bp);
     this.onBrushChanged();
-    this.watch(() => this.refresh());
+    this.watch(() => {
+      this.refresh();
+      this.onBrushChanged();
+    });
   }
 
   private noBlueprint() {
     const w = 700;
-    const card = new Card(this, (GAME_W - w) / 2, 185, w, 330, { title: 'Выбери чертёж', aside: 'Кубы' });
+    const card = new Card(this, (GAME_W - w) / 2, 185, w, 330, { title: 'Выбери чертёж', aside: 'Кубы', transparent: true });
     this.bindCubes(card);
-    card.content.add(text(this, card.innerW / 2, 50, 'Сборка идёт по чертежу: открой список и кликни по чертежу.', { size: 17 }).setOrigin(0.5));
+    card.content.add(text(this, card.innerW / 2, 50, 'Сборка идёт по чертежу: открой список и кликни по чертежу.', { surface: this.contentSurface, size: 17 }).setOrigin(0.5));
     card.content.add(new Button(this, card.innerW / 2, 140, 'К чертежам', { width: 260, height: 56, onClick: () => this.go(SCENE.blueprints) }));
   }
 
@@ -145,8 +146,6 @@ export class CraftScene extends BaseScene {
 
   /** Поставлен — обычный, доступен — силуэт, остальное — еле заметный контур конечной фигуры. */
   private lookOf = (i: number): BlockLook => {
-    const flight = this.inFlight.get(i);
-    if (flight) return flight.previousColor === undefined ? 'ghost' : 'solid';
     if (this.editChar) return this.cells[i] && !this.locked.has(i) ? 'solid' : 'ghost';
     return this.placed.has(i) ? 'solid' : this.open.has(i) ? 'ghost' : 'faint';
   };
@@ -160,12 +159,13 @@ export class CraftScene extends BaseScene {
     const leave = () => {
       if (!this.children.list.some((o) => o instanceof Modal)) this.back();
     };
-    new Button(this, 96, 52, 'Назад', { variant: 'beige', width: 150, height: 46, onClick: leave });
+    anchorToEdge(new Button(this, 96, 52, 'Назад', { variant: 'beige', width: 150, height: 46, onClick: leave }), 'left', 21);
     this.input.keyboard?.on('keydown-ESC', leave);
   }
 
   private buildStage(bp: Blueprint) {
     const character = bp.kind === 'character';
+    const changeBlock = (i: number, hold = false) => this.editChar ? this.editClick(i, hold) : this.place(i, hold);
     this.stage = new CraftStage(this, {
       blocks: bp.blocks,
       width: 468,
@@ -173,49 +173,54 @@ export class CraftScene extends BaseScene {
       maxBlockPx: 77,
       yaw: character ? 180 : 0,
       showFront: character,
-      faintOutline: { color: 0xe6c799, opacity: 0.25 },
       colorOf: (i) => {
-        const previousColor = this.inFlight.get(i)?.previousColor;
-        if (previousColor !== undefined) return previousColor;
         const stat = this.editChar ? this.cells[i] ?? this.orig[i] : this.assigned.get(i);
         return stat ? STAT_COLOR[stat] : character ? undefined : this.itemBlockColor(bp, i);
       },
       lookOf: this.lookOf,
       ghostColor: (i) => {
-        const flight = this.inFlight.get(i);
-        if (flight) return lighten(flight.color, 0.25);
-        if (!character) return bp.blocks[i].tinted ? lighten(this.itemBlockColor(bp, i), 0.25) : GHOST_ACCENT;
+        if (!character) {
+          const type = this.itemMaterial(bp, i);
+          return type ? lighten(hexToNum(CUBES[type].tint), 0.25) : GHOST_ACCENT;
+        }
         const stat = this.editChar
           ? (this.locked.has(i) ? this.orig[i] : this.allocator?.currentBrush ?? this.orig[i])
           : this.nextBrush();
         return stat ? lighten(STAT_COLOR[stat], 0.32) : GHOST_ACCENT;
       },
-    }, this.stagePiles(bp), PANEL_X, (i) => this.editChar ? this.editClick(i) : this.place(i), character
+    }, this.adj, this.cubeOptions(bp), PANEL_X, changeBlock, character
       ? { label: this.editChar ? 'Убрать / вернуть' : 'Автоцвет', run: () => this.allocator?.setBrush(null) }
-      : undefined);
+      : undefined, (i) => changeBlock(i, true));
     for (const key of ['LEFT', 'Q']) this.input.keyboard?.on(`keydown-${key}`, () => this.view?.rotateBy(-1));
     for (const key of ['RIGHT', 'E']) this.input.keyboard?.on(`keydown-${key}`, () => this.view?.rotateBy(1));
   }
 
-  private stagePiles(bp: Blueprint): CraftPile[] {
+  private cubeOptions(bp: Blueprint): CraftCubeOption[] {
     if (bp.kind === 'character') return STATS.map((stat) => ({
+      type: stat,
       color: STAT_COLOR[stat],
       label: STAT_LABEL[stat],
-      onPick: () => this.allocator?.setBrush(this.allocator.currentBrush === stat ? null : stat),
+      onPick: () => {
+        if (!this.done && !this.holdingBlock && this.allocator) {
+          this.allocator.setBrush(this.allocator.currentBrush === stat ? null : stat);
+        }
+      },
     }));
-    const piles = new Map<number, CraftPile>();
-    if ('variants' in bp) {
-      for (const variant of bp.variants) {
-        const color = hexToNum(variant.tint);
-        piles.set(color, { color, label: variant.label, onPick: () => this.chooseVariant(variant) });
-      }
-    }
-    bp.blocks.forEach((block, i) => {
-      if (block.tinted && 'variants' in bp) return;
-      const color = this.itemBlockColor(bp, i);
-      if (!piles.has(color)) piles.set(color, { color });
+    if (!('variants' in bp)) return cubeEntries(craftRecipe(bp) ?? {}).map(([type]) => ({
+      type, onPick: () => this.selectCube(type),
+    }));
+    const options: CraftCubeOption[] = bp.kind === 'potion' ? [{ type: 'glass', onPick: () => this.selectCube('glass') }] : [];
+    bp.variants.forEach((variant) => {
+      const ingredient = this.variantIngredient(bp, variant);
+      if (!ingredient) return;
+      const [type, minStock] = ingredient;
+      options.push({ type, minStock, label: variant.label, onPick: () => this.chooseVariant(variant) });
     });
-    return [...piles.values()];
+    return options;
+  }
+
+  private variantIngredient(bp: VariantBlueprint, variant: BlueprintVariant) {
+    return cubeEntries(craftRecipe(bp, variant.key) ?? {}).find(([type]) => type !== 'glass');
   }
 
   private itemBlockColor(bp: Blueprint, i: number) {
@@ -224,31 +229,60 @@ export class CraftScene extends BaseScene {
     return block.color ? hexToNum(block.color) : NEUTRAL_BLOCK;
   }
 
-  private nextBrush(): Stat | null {
-    return this.allocator?.currentBrush ?? (this.counts ? nextStat(this.counts, this.assigned, STATS[0]) : null);
+  private itemMaterial(bp: Blueprint, i: number): CubeType | undefined {
+    const block = bp.blocks[i];
+    if (!('variants' in bp)) return block.cubeMaterial;
+    if (bp.kind === 'potion' && !block.tinted) return 'glass';
+    return this.variant && this.variantIngredient(bp, this.variant)?.[0];
   }
 
-  private updatePiles() {
-    const colors = new Set([...this.inFlight.values()].map(({ color }) => color));
-    const stat = this.busy ? this.allocator?.currentBrush : this.nextBrush();
-    if (stat) colors.add(STAT_COLOR[stat]);
-    if (this.variant) colors.add(hexToNum(this.variant.tint));
-    this.stage?.highlight(colors);
+  private nextBrush(): Stat | null {
+    if (!this.counts) return null;
+    const brush = this.allocator?.currentBrush;
+    const used = usedCounts(this.assigned);
+    if (brush && used[brush] < this.statStock(brush)) return brush;
+    const target = this.counts;
+    return STATS.find((stat) => used[stat] < target[stat] && used[stat] < this.statStock(stat)) ?? null;
+  }
+
+  private statStock(stat: Stat) {
+    return itemCount(store.state, cubeItemId(stat));
+  }
+
+  private canUseBrush(stat: Stat) {
+    return this.statStock(stat) > usedCounts(this.assigned)[stat];
+  }
+
+  private placedCubes(bp: Blueprint): CubeAmounts {
+    if (bp.kind === 'character') return usedCounts(this.assigned);
+    const counts: CubeAmounts = {};
+    for (const i of this.placed) {
+      const type = this.itemMaterial(bp, i);
+      if (type) counts[type] = (counts[type] ?? 0) + 1;
+    }
+    return counts;
   }
 
   private rightPanel(title: string) {
-    const card = new Card(this, PANEL_X, PANEL_Y, PANEL_W, PANEL_H, { title });
+    const card = new Card(this, PANEL_X, PANEL_Y, PANEL_W, PANEL_H, { title, transparent: true });
+    anchorToEdge(card, 'right', PANEL_MARGIN);
     card.setDepth(10);
     card.addAt(panelHitArea(this, PANEL_W, PANEL_H), 0);
-    const badge = new Button(this, PANEL_X + PANEL_W / 2, PANEL_Y + PANEL_H, 'Свернуть ▾', {
-      variant: 'danger', width: 160, height: 38, size: 14,
+    const badge = new Button(this, PANEL_X + PANEL_W / 2, SCREEN_CONTENT_BOTTOM - PANEL_TOGGLE_H / 2, 'Свернуть ▾', {
+      variant: 'danger', width: 160, height: PANEL_TOGGLE_H, size: 14,
       onClick: () => {
         const open = !card.visible;
         card.setVisible(open);
         badge.setCaption(open ? 'Свернуть ▾' : `${title} ▴`);
-        this.stage?.setWidth(open ? PANEL_X : GAME_W);
+        updateStage(true);
       },
     }).setDepth(11);
+    anchorToEdge(badge, 'right', PANEL_MARGIN);
+    const updateStage = (animate: boolean) => {
+      const left = contentEdgeOffset(this, CRAFT_STAGE_MARGIN);
+      this.stage?.setRegion(left, card.visible ? card.x : GAME_W - left, animate);
+    };
+    watchViewport(this, () => updateStage(false), card);
     return card;
   }
 
@@ -256,22 +290,24 @@ export class CraftScene extends BaseScene {
     const panel = this.rightPanel('Сборка');
     const w = panel.innerW;
     const c = panel.content;
-    c.add(text(this, 0, 0, BLUEPRINT_KIND_LABEL[bp.kind].toUpperCase(), { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    this.costText = text(this, 0, 20, '', { kind: 'mono', size: 15, weight: 700 });
+    c.add(text(this, 0, 0, BLUEPRINT_KIND_LABEL[bp.kind].toUpperCase(), { size: 12, color: this.screenPalette.inkQuiet, letterSpacing: 1 }));
+    this.costText = text(this, 0, 20, '', { surface: this.contentSurface, kind: 'mono', size: 15, weight: 700 });
     c.add(this.costText);
     this.progress = new ResourceBar(this, 0, 48, w, 24, 0x9a6a3a, 'СОБРАНО');
     c.add(this.progress);
 
     let y = 86;
     if (bp.kind === 'character') {
-      c.add(dottedLine(this, 0, y, w));
+      c.add(dottedLine(this, 0, y, w, this.screenPalette.divider));
       this.counts = defaultCounts(bp);
       this.allocator = new StatAllocator(this, 0, y + 8, w, {
+        surface: this.contentSurface,
         total: bp.blocks.length,
         initial: this.counts,
         minOf: (s) => usedCounts(this.assigned)[s],
+        canPickBrush: (s) => this.canUseBrush(s),
         onChange: (v) => {
-          if (this.busy || this.done) {
+          if (this.done || this.holdingBlock) {
             this.allocator?.setCounts(this.counts!);
             return;
           }
@@ -283,191 +319,254 @@ export class CraftScene extends BaseScene {
       });
       c.add(this.allocator);
       y += 8 + 22 + 6 * 32 + 4;
-    } else if ('variants' in bp) {
-      c.add(dottedLine(this, 0, y, w));
-      c.add(text(this, 0, y + 10, bp.variantLabel.toUpperCase(), { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-      const saved = this.registry.get(VARIANT_KEY(bp.id)) as string | undefined;
-      this.variant = bp.variants.find((v) => v.key === saved) ?? bp.variants[0];
-      const cols = 3;
-      const cw = (w - 16) / cols;
-      bp.variants.forEach((v, i) => {
-        const cx = (i % cols) * (cw + 8);
-        const cy = y + 32 + Math.floor(i / cols) * 38;
-        const chip = new VariantChip(this, cx, cy, cw, v.label, hexToNum(v.tint), () => this.chooseVariant(v));
-        c.add(chip);
-        this.chips.push({ v, chip });
-      });
-      y += 32 + Math.ceil(bp.variants.length / cols) * 38;
-      // что делает выбранный вариант
-      this.variantText = text(this, 0, y + 2, '', { size: 12, color: COLOR.ink, wrap: w });
-      this.variantText.setLineSpacing(2);
-      c.add(this.variantText);
-      y += 88;
+    } else {
+      this.itemPreview = new CraftPreview(this, y, w);
+      c.add(this.itemPreview);
+      y += this.itemPreview.height + 16;
+      if ('variants' in bp) {
+        this.variantText = text(this, 0, y, '', { size: 13, color: this.screenPalette.ink, wrap: w });
+        this.variantText.setLineSpacing(2);
+        c.add(this.variantText);
+        y += 68;
+      }
+      this.updateItemPreview(bp);
     }
 
-    c.add(dottedLine(this, 0, y, w));
-    // количество для автосборки: − N +
-    this.qtyMinus = new Button(this, 20, y + 34, '', {
-      variant: 'beige', width: 40, height: 48, icon: uiIcon(this, 'minus', 'dark', 18), onClick: () => this.setQty(this.qty - 1),
-    });
-    this.qtyText = text(this, 64, y + 32, '1', { kind: 'mono', size: 20, weight: 700 }).setOrigin(0.5);
-    this.qtyPlus = new Button(this, 108, y + 34, '', {
-      variant: 'beige', width: 40, height: 48, icon: uiIcon(this, 'plus', 'dark', 18), onClick: () => this.setQty(this.qty + 1),
-    });
-    c.add([this.qtyMinus, this.qtyText, this.qtyPlus]);
-    this.autoBtn = new Button(this, 136 + (w - 136) / 2, y + 34, 'Автосборка', {
-      variant: 'success', width: w - 136, height: 48, size: 20, onClick: () => this.autoAssemble(),
-    });
-    this.autoHint = text(this, w / 2, y + 64, '', { size: 12, color: COLOR.inkQuiet, align: 'center', wrap: w }).setOrigin(0.5, 0);
+    c.add(dottedLine(this, 0, y, w, this.screenPalette.divider));
+    this.statusHint = text(this, 0, y + 62, '', { size: 12, color: this.screenPalette.inkQuiet, wrap: w });
     const resetW = bp.kind === 'character' ? 104 : w;
-    this.resetBtn = new Button(this, resetW / 2, y + 110, 'Сбросить', { variant: 'beige', width: resetW, height: 40, size: 18, onClick: () => this.resetPlacement() });
-    c.add([this.autoBtn, this.autoHint, this.resetBtn]);
+    this.resetBtn = new Button(this, resetW / 2, y + 30, 'Сбросить', { variant: 'beige', width: resetW, height: 40, size: 18, onClick: () => this.resetPlacement() });
+    c.add([this.resetBtn, this.statusHint]);
     if (bp.kind === 'character') {
       const createW = w - resetW - 8;
-      this.createBtn = new Button(this, w - createW / 2, y + 110, 'Создать персонажа', {
-        width: createW, height: 40, size: 18, onClick: () => this.finish(!this.assembledAutomatically),
+      this.createBtn = new Button(this, w - createW / 2, y + 30, 'Создать персонажа', {
+        width: createW, height: 40, size: 18, edgeShine: true, onClick: () => this.finish(),
       });
       c.add(this.createBtn);
     }
-    if (this.variant) this.chooseVariant(this.variant);
+    if (this.isPracticeWeapon(bp)) {
+      const fighter = comparisonFighter(store.state, bp);
+      const requirement = practiceEquipRequirement(bp, practiceFighter(store.state));
+      const notice = text(this, 0, y + 112, fighter ? `${requirement}\nОружие уже собрано.` : requirement, { surface: this.contentSurface, size: 15, wrap: w });
+      c.add(notice);
+      if (fighter) {
+        const compare = new Button(this, w / 2, notice.y + notice.height + 34, 'Сравнить оружие', {
+          width: w, height: 48, size: 18, onClick: () => this.compareWeapons(fighter.uid),
+        });
+        c.add(compare);
+        this.watch(s => compare.setVisible(!!comparisonFighter(s, bp)));
+      }
+      this.watch(() => notice.setVisible(this.isPracticeWeapon(bp)));
+    }
   }
 
-  private chooseVariant(v?: BlueprintVariant) {
-    if (!v || this.busy || this.done || this.inFlight.size) return;
-    this.variant = v;
-    if (this.bp) this.registry.set(VARIANT_KEY(this.bp.id), v.key);
-    for (const ch of this.chips) ch.chip.setSelected(ch.v === v);
-    this.variantText?.setText(`${getItem(v.itemId).name}. ${variantDescription(v)}`);
+  private updateItemPreview(bp: Blueprint) {
+    const result = craftResult(bp, this.variant?.key);
+    if (result?.kind === 'item') this.itemPreview?.setItem(itemOf(result));
+    if (this.variant) this.variantText?.setText(`${getItem(this.variant.itemId).name}. ${variantDescription(this.variant)}`);
+  }
+
+  private selectCube(type: CubeType) {
+    if (this.done || this.holdingBlock) return;
+    this.activeCube = type;
     this.onBrushChanged();
+    this.updateGuide();
   }
 
-  private enough(n = 1) {
-    return !!this.bp && cubeCount(store.state) >= craftCost(this.bp) * n;
-  }
-
-  /** Сколько штук хватает кубов собрать автосборкой. */
-  private maxQty() {
-    return this.bp ? Math.max(1, Math.floor(cubeCount(store.state) / craftCost(this.bp))) : 1;
-  }
-
-  private setQty(n: number) {
-    if (this.busy || this.done) return;
-    this.qty = Phaser.Math.Clamp(n, 1, this.maxQty());
-    if (this.bp) this.registry.set(`craft.qty.${this.bp.id}`, this.qty);
+  private chooseVariant(v: BlueprintVariant) {
+    const bp = this.bp;
+    if (!bp || !('variants' in bp) || this.done || this.holdingBlock) return;
+    const ingredient = this.variantIngredient(bp, v)?.[0];
+    if (!ingredient || (v !== this.variant && this.variantPlaced(bp))) return;
+    if (v !== this.variant) {
+      this.variant = v;
+      this.registry.set(VARIANT_KEY(bp.id), v.key);
+      this.updateItemPreview(bp);
+    }
+    this.selectCube(ingredient);
     this.refresh();
   }
 
-  /** Сколько кубов ещё не распределено по статам (только персонаж). */
+  private variantPlaced(bp: VariantBlueprint) {
+    if (bp.kind === 'gem') return this.placed.size > 0;
+    return Array.from(this.placed).some(i => bp.blocks[i].tinted);
+  }
+
+  private recipe() {
+    if (!this.bp) return null;
+    return this.bp.kind === 'character' ? this.counts ?? null : craftRecipe(this.bp, this.variant?.key);
+  }
+
+  private enough() {
+    return maxCraftCount(store.state, this.recipe()) > 0;
+  }
+
+  /** Сколько кубов ещё не распределено по характеристикам (только персонаж). */
   private unallocated() {
     return this.isChar() && this.counts ? this.bp!.blocks.length - totalCount(this.counts) : 0;
   }
 
   private refresh() {
-    if (!this.bp) return;
-    const cost = craftCost(this.bp);
-    const have = cubeCount(store.state);
-    this.costText.setText(`Стоимость ${cost} куб. · есть ${have}`).setColor(have >= cost ? COLOR.ink : COLOR.lose);
-    const arriving = [...this.inFlight.values()].filter(({ previousColor }) => previousColor === undefined).length;
-    this.progress.set(this.placed.size - arriving, cost);
-    const unlocked = canAutoCraft(store.state, this.bp.id);
+    const bp = this.bp;
+    if (!bp) return;
+    const cost = craftCost(bp);
+    const recipe = this.recipe();
+    const shortage = !this.done && recipe ? craftShortage(store.state, recipe) : '';
+    const potion = bp.kind === 'potion';
+    this.costText.setText(potion ? `${craftYield(bp)} шт. за ${cost} куб.` : `${cost} куб.`)
+      .setColor(shortage ? this.screenPalette.lose : this.screenPalette.ink);
+    this.progress.set(this.placed.size, cost);
     const left = this.unallocated();
     const ready = this.placed.size === cost;
-    const idle = !this.busy && !this.done && !this.inFlight.size;
-    this.qty = Phaser.Math.Clamp(this.qty, 1, this.maxQty());
-    const createCount = this.assembledAutomatically ? this.qty : 1;
-    this.qtyText?.setText(String(this.qty));
-    this.qtyMinus?.setEnabled(unlocked && this.qty > 1 && idle);
-    this.qtyPlus?.setEnabled(unlocked && this.qty < this.maxQty() && idle);
-    this.autoBtn.setCaption(this.qty > 1 ? `Автосборка ×${this.qty}` : 'Автосборка');
-    this.autoBtn.setEnabled(unlocked && this.enough(this.qty) && left === 0 && idle && !this.assembledAutomatically);
+    const idle = !this.done && !this.holdingBlock;
+    if (!this.done) {
+      const lockedVariant = 'variants' in bp && this.variant && this.variantPlaced(bp)
+        ? this.variantIngredient(bp, this.variant)?.[0] : undefined;
+      this.stage?.cubes.setStocks(store.state, recipe, {
+        placed: this.placedCubes(bp), canPick: type => !lockedVariant || type === lockedVariant || type === 'glass',
+      });
+      const brush = this.allocator?.currentBrush;
+      if (brush && !this.canUseBrush(brush)) this.allocator?.setBrush(null);
+    }
     this.resetBtn.setEnabled(this.placed.size > 0 && idle);
-    this.createBtn?.setCaption(createCount > 1 ? `Создать ×${createCount}` : 'Создать персонажа')
-      .setEnabled(ready && idle && this.enough(createCount));
-    this.autoHint.setText(
-      !this.enough()
-        ? `Не хватает ${cost - have} куб.`
-        : this.qty > 1
-          ? `${this.qty} шт. за ${cost * this.qty} куб. — собирается как одна`
-        : !unlocked
-          ? 'Откроется после первой ручной сборки'
-          : left > 0
-            ? `Распредели ещё ${left} куб. по статам`
-            : 'Чертёж уже собирался вручную',
+    this.createBtn?.setEnabled(ready && idle && this.enough());
+    this.statusHint.setText(
+      shortage
+        ? `Не хватает: ${shortage}`
+        : left > 0 ? `Распредели ещё ${left} куб. по характеристикам` : '',
     );
+    this.updateGuide();
   }
 
-  private place(i: number) {
-    if (this.busy || this.done || this.inFlight.has(i)) return;
-    if (this.placed.has(i)) return this.repaint(i);
+  private updateGuide() {
+    const state = store.state;
+    const bp = this.bp;
+    const stage = this.stage;
+    const active = !this.done && bp && stage && practiceModuleActive(state, 'craft') && bp.id === practiceBlueprintId(state);
+    const recipe = this.recipe();
+    const shortage = active && recipe ? craftShortage(state, recipe) : '';
+    const first = active ? this.open.values().next().value : undefined;
+    const firstCube = first === undefined ? undefined : this.itemMaterial(bp!, first);
+    const step = !active ? '' : shortage ? `short-${shortage}` : this.placed.size ? 'building'
+      : this.activeCube === firstCube ? 'first-place' : 'first-pick';
+    if (step === this.guideStep) return;
+    this.guideStep = step;
+    this.guide?.destroy();
+    this.guide = undefined;
+    if (!active) return;
+    if (shortage) {
+      this.guide = practiceGuide(this, 'craft', {
+        message: `Не хватает: ${shortage}. Пройди обычную серию арены за кубы и вернись к этому чертежу.`,
+        targets: () => [this.costText.getBounds()],
+        nextLabel: 'В лобби', onNext: () => this.go(SCENE.menu),
+      });
+    } else if (!this.placed.size && firstCube) {
+      this.guide = practiceGuide(this, 'craft', {
+        panels: [
+          { id: 'craft.model', message: 'Контур показывает готовую модель. Подсвеченное место доступно для установки детали.',
+            targets: () => [stage.modelArea()] },
+          { id: 'craft.rotate', message: 'Поверни модель стрелками или перетащи её в сторону, чтобы увидеть места с другой стороны.',
+            targets: () => stage.rotationAreas() },
+        ],
+        message: step === 'first-pick' ? `Выбери «${CUBES[firstCube].name}» над моделью.`
+          : 'Нажми на подсвеченное место, чтобы поставить первую деталь.',
+        targets: () => {
+          if (step === 'first-place') return Array.from(this.open, index => stage.blockArea(index));
+          const slot = stage.cubes.choiceArea(firstCube);
+          return slot ? [slot] : [];
+        },
+      });
+    } else {
+      this.guide = practiceGuide(this, 'craft', {
+        message: 'Выбирай подходящие кубы над моделью и ставь их в подсвеченные места. Последний куб завершит сборку.',
+        targets: () => [], passive: true,
+      });
+    }
+  }
+
+  private place(i: number, hold = false): (() => void) | undefined {
+    if (this.done || this.holdingBlock) return;
+    if (this.placed.has(i)) return this.repaint(i, hold);
     if (!this.open.has(i)) return;
-    if (!this.enough()) return this.cameras.main.shake(120, 0.003);
-    if (this.isChar()) {
+    if (!this.isChar()) {
+      const type = this.itemMaterial(this.bp!, i);
+      if (!type || this.activeCube !== type || itemCount(store.state, cubeItemId(type)) <= (this.placedCubes(this.bp!)[type] ?? 0)) return;
+    } else {
       const brush = this.allocator!.currentBrush;
       if (brush) {
+        if (!this.canUseBrush(brush)) return;
         // цвет выбран вручную — куб этим цветом, ползунки подстраиваются
         const next = countsAfterPaint(this.counts!, this.assigned, brush, this.bp!.blocks.length);
-        if (!next) return this.cameras.main.shake(120, 0.003);
-        this.setCounts(next);
+        if (!next) {
+          this.cameras.main.shake(120, 0.003);
+          return;
+        }
         this.assigned.set(i, brush);
+        this.setCounts(next);
       } else {
-        const s = nextStat(this.counts!, this.assigned, STATS[0]);
+        const s = this.nextBrush();
         if (!s) {
-          this.autoHint.setText(`Распредели ещё ${this.unallocated()} куб. по статам`).setColor(COLOR.lose);
-          this.time.delayedCall(1200, () => this.autoHint.setColor(COLOR.inkQuiet));
-          return this.cameras.main.shake(120, 0.003);
+          const left = this.unallocated();
+          if (left > 0) this.statusHint.setText(`Распредели ещё ${left} куб. по характеристикам`);
+          this.statusHint.setColor(this.screenPalette.lose);
+          this.time.delayedCall(1200, () => this.statusHint.setColor(this.screenPalette.inkQuiet));
+          this.cameras.main.shake(120, 0.003);
+          return;
         }
         this.assigned.set(i, s);
       }
       this.allocator!.refresh();
     }
-    this.queuePlacement(i, true, () => {
-      if (!this.inFlight.size && this.placed.size === this.bp!.blocks.length && !this.isChar()) this.finish(true);
+    this.addBlock(i);
+    return this.finishBlockChange(i, hold, () => {
+      if (this.placed.size === this.bp!.blocks.length && !this.isChar()) this.finish();
     });
   }
 
-  private queuePlacement(i: number, shake: boolean, onLand: () => void) {
+  private finishBlockChange(i: number, hold: boolean, complete?: () => void) {
+    const refresh = () => this.editChar ? this.refreshEdit() : this.refresh();
+    if (hold) {
+      this.holdingBlock = true;
+      const release = this.stage!.pressBlock(i);
+      refresh();
+      return () => {
+        this.holdingBlock = false;
+        release();
+        refresh();
+        complete?.();
+      };
+    }
+    this.stage!.placementFeedback(i);
+    refresh();
+    complete?.();
+  }
+
+  private addBlock(i: number) {
     this.placed.add(i);
     this.updateOpen();
-    const stat = this.assigned.get(i);
-    const color = stat ? STAT_COLOR[stat] : this.itemBlockColor(this.bp!, i);
-    this.launchBlock(i, { color }, shake, () => {
-      this.refresh();
-      onLand();
-    });
-    this.refresh();
-  }
-
-  private launchBlock(i: number, flight: BlockFlight, shake: boolean, onLand: () => void) {
-    this.inFlight.set(i, flight);
     this.view?.setLookOf(this.lookOf);
     this.onBrushChanged();
-    this.stage!.fly(i, this.bp!.blocks[i], flight.color, shake, () => {
-      this.inFlight.delete(i);
-      this.view?.setLookOf(this.lookOf);
-      this.onBrushChanged();
-      onLand();
-    });
   }
 
-  /** Цвет выбран вручную: клик по поставленному кубу перекрашивает его, квота переходит к новой стате. */
-  private repaint(i: number) {
+  /** Цвет выбран вручную: клик по поставленному кубу перекрашивает его, квота переходит к новой характеристике. */
+  private repaint(i: number, hold: boolean) {
     const brush = this.allocator?.currentBrush;
     const old = this.assigned.get(i);
-    if (!this.isChar() || !brush || !old || old === brush) return;
+    if (!this.isChar() || !brush || !old || old === brush || !this.canUseBrush(brush)) return;
     this.assigned.set(i, brush);
-    this.launchBlock(i, { color: STAT_COLOR[brush], previousColor: STAT_COLOR[old] }, true, () => this.refresh());
     this.setCounts(countsAfterRepaint(this.counts!, old, brush));
+    this.onBrushChanged();
+    return this.finishBlockChange(i, hold);
   }
 
   private setCounts(c: StatCounts) {
     this.counts = c;
     this.allocator?.setCounts(c);
-    this.refresh();
   }
 
   private onBrushChanged() {
     const brush = this.allocator?.currentBrush;
-    this.updatePiles();
+    this.stage?.cubes.setSelected(this.editChar ? brush ?? null : this.isChar() ? this.nextBrush() : this.activeCube);
     this.stage?.hint.setText(
       this.editChar
         ? brush
@@ -475,13 +574,14 @@ export class CraftScene extends BaseScene {
           : 'Нажми на куб, чтобы убрать его, или на пустое место, чтобы вернуть'
         : this.isChar() && this.placed.size === this.bp?.blocks.length
           ? 'Выбери цвет и нажми на куб, чтобы его перекрасить'
-          : 'Нажми на подсвеченное место, чтобы поставить куб',
+          : this.isChar() || this.activeCube
+            ? 'Нажми на подсвеченное место, чтобы поставить куб'
+            : 'Выбери куб над моделью',
     );
     this.view?.redraw();
   }
 
   private resetPlacement() {
-    this.assembledAutomatically = false;
     this.placed.clear();
     this.assigned.clear();
     this.updateOpen();
@@ -491,53 +591,37 @@ export class CraftScene extends BaseScene {
     this.refresh();
   }
 
-  /** Достроить модель с анимацией. Персонаж создаётся по кнопке после сборки. */
-  private autoAssemble() {
-    if (!this.bp || this.busy || this.done || this.inFlight.size || this.assembledAutomatically || !canAutoCraft(store.state, this.bp.id) || !this.enough(this.qty) || this.unallocated() > 0) return;
-    this.busy = true;
-    this.refresh();
-    const finishAssembly = () => {
-      this.busy = false;
-      if (this.isChar()) {
-        this.assembledAutomatically = true;
-        this.onBrushChanged();
-        this.refresh();
-      } else this.finish(false);
-    };
-    const order = buildOrder(this.bp.blocks, this.placed);
-    // модель уже собрана (игрок поправлял статы) — достраивать нечего
-    if (!order.length) return finishAssembly();
-    // статы оставшихся кубов — слоями спереди назад (combat.json → layout.autoBuild): броня закрывает перёд
-    let plan: Map<number, Stat> | null = null;
-    if (this.isChar()) {
-      const used = usedCounts(this.assigned);
-      const left = Object.fromEntries(STATS.map((s) => [s, Math.max(0, this.counts![s] - used[s])])) as Record<Stat, number>;
-      plan = layeredStats(this.bp.blocks, left, COMBAT.layout.autoBuild, (i) => !this.placed.has(i));
-    }
-    let remaining = order.length;
-    order.forEach((i, k) => {
-      this.time.delayedCall(k * AUTO_STEP_MS, () => {
-        if (this.isChar()) this.assigned.set(i, plan?.get(i) ?? nextStat(this.counts!, this.assigned, this.allocator!.currentBrush ?? STATS[0])!);
-        this.allocator?.refresh();
-        this.queuePlacement(i, k % 6 === 0 || k === order.length - 1, () => {
-          if (--remaining === 0) finishAssembly();
-        });
-      });
-    });
+  private isPracticeWeapon(bp: Blueprint) {
+    const state = store.state;
+    return bp.kind === 'weapon' && (practiceModuleActive(state, 'craft') || practiceModuleActive(state, 'assembly'))
+      && bp.id === practiceBlueprintId(state);
   }
 
-  private finish(manual: boolean) {
-    if (this.busy || this.done || this.inFlight.size) return;
-    const bp = this.bp!;
+  private compareWeapons(charUid: string) {
+    this.go(SCENE.characters, { charUid, practiceModule: 'assembly' } satisfies CharactersSceneData);
+  }
+
+  private async finish() {
+    const bp = this.bp;
+    if (!bp || this.done || this.holdingBlock || this.placed.size !== bp.blocks.length) return;
     const blockStats = this.isChar() ? bp.blocks.map((_, i) => this.assigned.get(i)!) : undefined;
-    const opts = { manual, variantKey: this.variant?.key, maxStack: store.maxStack, blockStats };
-    // автосборка собирает qty штук: модель одна, результат — qty предметов (персонажей)
-    const count = manual ? 1 : this.qty;
+    const args = { blueprintId: bp.id, manual: true, variantKey: this.variant?.key, blockStats };
+    const opts = { ...args, maxStack: store.maxStack };
     const before = store.state;
     const result = craftResult(bp, opts.variantKey);
+    const practice = this.isPracticeWeapon(bp);
     this.done = true;
-    if (!result || !store.act('craft', { blueprintId: bp.id, manual, variantKey: opts.variantKey, blockStats, count })) {
+    this.createBtn?.setEnabled(false);
+    this.updateGuide();
+    const confirmed = result && (practice ? await practiceRequest(this, 'craft', args) : store.act('craft', args));
+    if (!this.scene.isActive()) return;
+    if (!result || !confirmed) {
       this.done = false;
+      if (practice) {
+        // Запрос мог уступить место параллельному действию. Повторную сборку запускает игрок.
+        this.resetPlacement();
+        return;
+      }
       // раньше сборка молча сбрасывалась — теперь говорим почему, кубы не тратятся
       const why = craftFailure(store.state, bp, opts) ?? 'Неизвестная ошибка.';
       console.error('[craft] не удалось завершить', bp.id, why);
@@ -548,26 +632,25 @@ export class CraftScene extends BaseScene {
       this.resetPlacement();
       return;
     }
+    this.stage?.cubes.setStocks(store.state, this.recipe());
     this.cameras.main.flash(180, 255, 236, 180);
     if (result.kind === 'character') {
-      const created = store.state.characters.slice(before.characters.length);
-      this.askCharacterName(created, () => this.go(SCENE.characters, { charUid: created[0]?.uid } satisfies CharactersSceneData));
+      const character = store.state.characters[before.characters.length];
+      const openCharacter = () => this.go(SCENE.characters, { charUid: character?.uid } satisfies CharactersSceneData);
+      if (character) this.askCharacterName(character, openCharacter);
+      else openCharacter();
     } else {
-      this.time.delayedCall(250, () => this.showItemResult(result.itemId, manual, count));
+      const previous = new Set(before.inventory.map((entry) => entry.uid));
+      const created = store.state.inventory.find((entry) => entry.itemId === result.itemId && !previous.has(entry.uid));
+      this.time.delayedCall(250, () => this.showItemResult(result.itemId, craftYield(bp), practice, result.level, created?.uid));
     }
   }
 
-  private askCharacterName(characters: readonly CharacterState[], onDone: () => void, index = 0) {
-    const character = characters[index];
-    if (!character) return onDone();
-    const title = characters.length > 1 ? `Имя персонажа · ${index + 1} из ${characters.length}` : 'Имя персонажа';
-    const modal = new Modal(this, { title, width: 500, height: 250, onClose: onDone });
+  private askCharacterName(character: CharacterState, onDone: () => void) {
+    const modal = new Modal(this, { title: 'Имя персонажа', width: 500, height: 250, onClose: onDone });
     const c = modal.card.content;
     const w = modal.card.innerW;
-    const next = () => {
-      modal.destroy();
-      this.askCharacterName(characters, onDone, index + 1);
-    };
+    const next = () => modal.close();
     const hint = text(this, 0, 62, `Стандартное имя · ${character.name}`, { size: 15, color: COLOR.inkQuiet, wrap: w });
     const submit = (value: string) => {
       const name = validName(value);
@@ -596,8 +679,9 @@ export class CraftScene extends BaseScene {
   // ───────────── изменение готового персонажа ─────────────
 
   private back() {
-    if (this.busy || this.inFlight.size) return;
+    if (this.holdingBlock) return;
     if (this.editChar) return this.go(SCENE.characters, { charUid: this.editChar.uid } satisfies CharactersSceneData);
+    if (this.pickerCharUid) return this.go(SCENE.characters, { charUid: this.pickerCharUid } satisfies CharactersSceneData);
     this.go(SCENE.blueprints);
   }
 
@@ -608,6 +692,7 @@ export class CraftScene extends BaseScene {
     this.bp = bp;
     this.blueprintId = bp.id;
     this.editChar = c;
+    this.adj = adjacency(bp.blocks);
     this.orig = [...c.blockStats];
     this.locked = new Set(c.brokenBlocks);
     this.cells = [...c.blockStats];
@@ -622,18 +707,19 @@ export class CraftScene extends BaseScene {
     const panel = this.rightPanel('Изменение');
     const w = panel.innerW;
     const c = panel.content;
-    c.add(text(this, 0, 0, `ПЕРСОНАЖ · ${bp.blocks.length} КУБ.`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
-    this.costText = text(this, 0, 20, '', { kind: 'mono', size: 15, weight: 700 });
+    c.add(text(this, 0, 0, `ПЕРСОНАЖ · ${bp.blocks.length} КУБ.`, { size: 12, color: this.screenPalette.inkQuiet, letterSpacing: 1 }));
+    this.costText = text(this, 0, 20, '', { surface: this.contentSurface, kind: 'mono', size: 15, weight: 700 });
     c.add(this.costText);
     let y = 50;
-    c.add(dottedLine(this, 0, y, w));
+    c.add(dottedLine(this, 0, y, w, this.screenPalette.divider));
     this.allocator = new StatAllocator(this, 0, y + 8, w, {
+      surface: this.contentSurface,
       total: bp.blocks.length,
       initial: cellCounts(this.cells),
-      // ниже разбитых кубов статы ползунок не опускается
+      // ниже разбитых кубов характеристики ползунок не опускается
       minOf: (s) => [...this.locked].filter((i) => this.orig[i] === s).length,
       onChange: (v) => {
-        if (this.inFlight.size || this.done) {
+        if (this.holdingBlock || this.done) {
           this.allocator?.setCounts(cellCounts(this.cells));
           return;
         }
@@ -643,60 +729,62 @@ export class CraftScene extends BaseScene {
     });
     c.add(this.allocator);
     y += 8 + 22 + 6 * 32 + 6;
-    c.add(dottedLine(this, 0, y, w));
-    this.deltaText = text(this, 0, y + 8, '', { size: 13, wrap: w });
+    c.add(dottedLine(this, 0, y, w, this.screenPalette.divider));
+    this.deltaText = text(this, 0, y + 8, '', { surface: this.contentSurface, size: 13, wrap: w });
     this.deltaText.setLineSpacing(3);
     c.add(this.deltaText);
-    this.autoHint = text(this, 0, y + 42, '', { size: 12, color: COLOR.inkQuiet, wrap: w });
-    c.add(this.autoHint);
-    const by = panel.innerH - 72;
-    this.confirmBtn = new Button(this, w / 2, by, 'Подтвердить', { width: w, height: 52, size: 20, onClick: () => this.confirmEdit() });
+    this.statusHint = text(this, 0, y + 42, '', { size: 12, color: this.screenPalette.inkQuiet, wrap: w });
+    c.add(this.statusHint);
+    const by = panel.innerH - 74;
+    this.confirmBtn = new Button(this, w / 2, by, 'Подтвердить', {
+      width: w, height: 52, size: 20, edgeShine: true, onClick: () => this.confirmEdit(),
+    });
     this.resetBtn = new Button(this, w / 4 - 4, by + 54, 'Сбросить', { variant: 'beige', width: w / 2 - 8, height: 40, size: 18, onClick: () => this.resetEdit() });
     const cancel = new Button(this, (3 * w) / 4 + 4, by + 54, 'Отмена', { variant: 'beige', width: w / 2 - 8, height: 40, size: 18, onClick: () => this.back() });
     c.add([this.confirmBtn, this.resetBtn, cancel]);
   }
 
   /** Клик по модели: кисть — перекрасить / поставить этим цветом; «убрать» — убрать куб / вернуть исходный. */
-  private editClick(i: number) {
-    if (this.done || this.inFlight.has(i)) return;
+  private editClick(i: number, hold: boolean) {
+    if (this.done || this.holdingBlock) return;
     if (this.locked.has(i)) {
-      this.autoHint.setText('Разбитый куб не меняется — сначала почини его.').setColor(COLOR.lose);
+      if (hold) return;
+      this.statusHint.setText('Разбитый куб не меняется — сначала почини его.').setColor(this.screenPalette.lose);
       this.time.delayedCall(1400, () => this.refreshEdit());
-      return this.cameras.main.shake(120, 0.003);
+      return;
     }
     const brush = this.allocator?.currentBrush ?? null;
     const cur = this.cells[i];
     const next = brush ?? (cur ? null : this.orig[i]);
-    if (next === cur) return;
-    const cells = [...this.cells];
-    cells[i] = next;
-    this.setEditCells(cells);
+    if (next === cur || (hold && !next)) return;
+    this.cells[i] = next;
+    this.updateEditModel();
+    if (next) return this.finishBlockChange(i, hold);
+    this.refreshEdit();
   }
 
   private setEditCells(cells: Cells) {
     const before = this.cells;
     this.cells = cells;
+    this.updateEditModel();
     cells.forEach((stat, i) => {
-      const previous = before[i];
-      if (stat && stat !== previous) {
-        const previousColor = previous ? STAT_COLOR[previous] : undefined;
-        this.launchBlock(i, { color: STAT_COLOR[stat], previousColor }, true, () => this.refreshEdit());
+      if (stat && stat !== before[i]) {
+        this.stage!.placementFeedback(i, (other) => Boolean(before[other]) && this.lookOf(other) === 'solid');
       }
     });
-    this.editChanged();
-  }
-
-  private editChanged() {
-    this.allocator?.setCounts(cellCounts(this.cells));
-    this.view?.setLookOf(this.lookOf);
-    this.view?.redraw();
     this.refreshEdit();
   }
 
+  private updateEditModel() {
+    this.allocator?.setCounts(cellCounts(this.cells));
+    this.view?.setLookOf(this.lookOf);
+  }
+
   private resetEdit() {
-    if (this.inFlight.size || this.done) return;
+    if (this.holdingBlock || this.done) return;
     this.cells = [...this.orig];
-    this.editChanged();
+    this.updateEditModel();
+    this.refreshEdit();
   }
 
   private refreshEdit() {
@@ -704,35 +792,39 @@ export class CraftScene extends BaseScene {
     const holes = this.cells.filter((x) => !x).length;
     const changed = editChanges(this.orig, this.cells);
     const cost = editCost(this.orig, this.cells);
-    const have = cubeCount(store.state);
-    this.costText.setText(`Цена ${cost} куб. · есть ${have}`).setColor(have >= cost ? COLOR.ink : COLOR.lose);
+    const recipe = editRecipe(this.orig, this.cells);
+    const shortage = craftShortage(store.state, recipe);
+    this.stage?.cubes.setStocks(store.state, recipe);
+    this.costText.setText(cost ? `Цена ${cost} куб.` : 'Цена 0 куб.').setColor(shortage ? this.screenPalette.lose : this.screenPalette.ink);
     const delta = editDelta(this.orig, this.cells);
     const changes = delta.map(([s, d]) => `${STAT_SHORT[s]} ${d > 0 ? '+' : '−'}${Math.abs(d)}`).join(' · ');
     this.deltaText?.setText(changed || holes ? `Изменено кубов: ${changed}${changes ? `\n${changes}` : ''}` : 'Без изменений');
-    this.autoHint
+    this.statusHint
       .setText(
         holes
           ? `Пустых мест: ${holes} — поставь кубы (клик по месту или ползунок вверх).`
-          : have < cost
-            ? `Не хватает ${cost - have} куб.`
+          : shortage
+            ? `Не хватает: ${shortage}`
             : changed
               ? 'Подтверди, чтобы сохранить изменения.'
               : 'Ползунок влево убирает кубы, вправо заполняет пустые места.',
       )
-      .setColor(holes || have < cost ? COLOR.lose : COLOR.inkQuiet);
+      .setColor(holes || shortage ? this.screenPalette.lose : this.screenPalette.inkQuiet);
     this.confirmBtn?.setCaption(cost ? `Подтвердить · ${cost} куб.` : 'Подтвердить');
-    const idle = !this.inFlight.size && !this.done;
-    this.confirmBtn?.setEnabled(idle && !holes && changed > 0 && have >= cost);
+    const idle = !this.holdingBlock && !this.done;
+    this.confirmBtn?.setEnabled(idle && !holes && changed > 0 && !shortage);
     this.resetBtn.setEnabled(idle && (changed > 0 || holes > 0));
   }
 
   private confirmEdit() {
     const c = this.editChar;
-    if (!c || this.inFlight.size || this.done) return;
-    if (!applyCharacterEdit(store.state, c.uid, this.cells)) return this.cameras.main.shake(120, 0.003);
+    if (!c || this.holdingBlock || this.done) return;
     this.done = store.act('editCharacter', c.uid, [...this.cells]);
-    if (!this.done) return this.cameras.main.shake(120, 0.003);
     this.refreshEdit();
+    if (!this.done) {
+      this.statusHint.setText('Не удалось сохранить изменения.').setColor(this.screenPalette.lose);
+      return;
+    }
     this.cameras.main.flash(180, 255, 236, 180);
     this.time.delayedCall(200, () => this.go(SCENE.characters, { charUid: c.uid } satisfies CharactersSceneData));
   }
@@ -746,50 +838,43 @@ export class CraftScene extends BaseScene {
     return ` · для ${targetLabel(store.state, t)}`;
   }
 
-  private showItemResult(itemId: string, manual: boolean, count: number) {
+  private showItemResult(itemId: string, pieces: number, practice: boolean, level?: number, entryUid?: string) {
     const bp = this.bp!;
-    // закрыть итог крестиком — сразу новая сборка этого чертежа (вариант и количество можно сменить)
-    const modal = new Modal(this, { title: 'Готово', width: 560, height: 390, onClose: () => this.scene.restart({ blueprintId: bp.id } satisfies CraftSceneData) });
-    const c = modal.card.content;
-    const w = modal.card.innerW;
-    const item = getItem(itemId);
-    const icon = createItemIcon(this, item, 120) as Phaser.GameObjects.Components.Transform & Phaser.GameObjects.GameObject;
-    icon.setPosition(w / 2, 70);
-    c.add(icon);
-    c.add(text(this, w / 2, 150, count > 1 ? `${item.name} ×${count}` : item.name, { kind: 'display', size: 24 }).setOrigin(0.5, 0));
-    c.add(text(this, w / 2, 184, 'Готово, в инвентаре.', { size: 15, align: 'center', wrap: w }).setOrigin(0.5, 0));
-    if (manual) c.add(text(this, w / 2, 210, 'Для этого чертежа открыта «Автосборка».', { size: 13, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    const again = new Button(this, w / 2 - 170, 270, 'Ещё раз', {
-      variant: 'beige', width: 160, height: 48, size: 20,
-      onClick: () => this.scene.restart({ blueprintId: bp.id } satisfies CraftSceneData),
-    });
-    const toList = new Button(this, w / 2, 270, 'Чертежи', { variant: 'beige', width: 160, height: 48, size: 20, onClick: () => this.go(SCENE.blueprints) });
-    // снаряжение надевается / кладётся в рюкзак в «Персонажах»; камни пока только лежат в инвентаре
-    const toInventory = item.kind === 'gem';
+    const item = itemOf({ itemId, level });
     const toChars = (charUid?: string) => this.go(SCENE.characters, (charUid ? { charUid } : {}) satisfies CharactersSceneData);
-    // пришли из ячейки бойца — вместо «Персонажи» сразу «Надеть» / «В рюкзак»
     const target = this.craftTarget;
     const fit = target ? targetFit(store.state, target, item) : null;
-    let toResult: Button;
+    let action = item.kind === 'gem'
+      ? { label: 'Инвентарь', run: () => this.go(SCENE.inventory) }
+      : { label: 'Персонаж', run: () => toChars(target?.charUid ?? this.pickerCharUid) };
+    const recipe = practice ? this.recipe() : null;
+    const notes = recipe ? [`Списано: ${cubeList(recipe)}.`] : [];
     if (target && fit === 'ok') {
-      const label = 'bagCell' in target ? 'В рюкзак' : 'Надеть';
-      toResult = new Button(this, w / 2 + 170, 270, label, {
-        width: 160, height: 48, size: 20,
-        onClick: () => {
-          const next = applyTarget(store.state, target, itemId);
-          if (next) store.act('craftToTarget', target, itemId);
+      action = {
+        label: 'consumableCell' in target ? 'В ячейку' : 'bagCell' in target ? 'В рюкзак' : 'Надеть',
+        run: () => {
+          const next = applyTarget(store.state, target, itemId, entryUid);
+          if (next) store.act('craftToTarget', target, itemId, entryUid);
           this.setCraftTarget(null);
           toChars(target.charUid);
         },
-      });
-      c.add(text(this, w / 2, 230, `${label}: ${targetLabel(store.state, target)}`, { size: 13, color: COLOR.inkQuiet }).setOrigin(0.5, 0));
-    } else {
-      if (target && fit) c.add(text(this, w / 2, 230, `${fit} (${targetLabel(store.state, target)}).`, { size: 13, color: COLOR.lose }).setOrigin(0.5, 0));
-      toResult = new Button(this, w / 2 + 170, 270, toInventory ? 'Инвентарь' : 'Персонажи', {
-        width: 160, height: 48, size: 20,
-        onClick: () => (toInventory ? this.go(SCENE.inventory) : toChars(target?.charUid)),
-      });
+      };
+      notes.push(targetLabel(store.state, target)!);
+    } else if (target && fit) {
+      notes.push(`${fit} (${targetLabel(store.state, target)}).`);
     }
-    c.add([again, toList, toResult]);
+    const { modal, primary } = craftResultModal(this, {
+      item, pieces, action, note: notes.join('\n'), onClose: () => this.back(),
+    });
+    if (!practice || !comparisonFighter(store.state, bp)) return;
+    this.watch(state => {
+      const fighter = comparisonFighter(state, bp);
+      primary.setCaption(fighter ? 'Сравнить оружие' : action.label)
+        .setOnClick(fighter ? () => this.compareWeapons(fighter.uid) : action.run);
+    });
+    this.guide = practiceGuide(this, 'assembly', {
+      message: 'Оружие готово. Перейди к Варану, чтобы сравнить его с мечом.',
+      targets: () => [modal.card.getBounds()], passive: true,
+    });
   }
 }

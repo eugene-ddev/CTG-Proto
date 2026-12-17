@@ -13,15 +13,28 @@ type ModeledResourceIcon = Exclude<ResourceItem['icon'], 'cube'>;
 const stone = '#909dab';
 const paper = '#f4e5bd';
 const paperRoll = '#d6a969';
-const leather = '#b87a4d';
-const leatherEdge = '#a66a42';
-const strap = '#784b30';
 const brass = '#cc9a4b';
 const gold = '#e8b655';
 const wood = '#88572f';
 const caseLining = '#604a4c';
 
 export const RESOURCE_ICON_MODELS: Record<ModeledResourceIcon, { blocks: BlockGeometry[]; yaw: number }> = {
+  alchemist: {
+    yaw: 20,
+    blocks: [
+      cube([0, 0, 0], '#725985'), cube([1, 0, 0], '#725985'), cube([2, 0, 0], '#725985'),
+      cube([0, 1, 0], '#ad64cb'), cube([2, 1, 0], '#66bfc9'),
+      segment([0, 2, 0], [0, 0, 0], paper), segment([2, 2, 0], [0, 180, 0], paper),
+    ],
+  },
+  leatherworker: {
+    yaw: 20,
+    blocks: [
+      cube([0, 0, 0], wood), cube([1, 0, 0], '#aa6034'), cube([2, 0, 0], wood),
+      segment([0, 1, 0], [0, 0, 0], '#b7804e'), cube([1, 1, 0], brass),
+      segment([2, 1, 0], [0, 180, 0], '#b7804e'),
+    ],
+  },
   whetstone: {
     yaw: 0,
     blocks: [
@@ -50,28 +63,6 @@ export const RESOURCE_ICON_MODELS: Record<ModeledResourceIcon, { blocks: BlockGe
       ...[0, 1, 2].map((x) => cube([x, 1, 2], x === 1 ? caseLining : brass)),
       ...[0, 1, 2].map((x) => segment([x, 2, 2], [180, 0, 0], gold)),
       segment([1, 1, 1], [180, 180, 0], '#3cabed'),
-    ],
-  },
-  alchemist: {
-    yaw: 18,
-    blocks: [
-      ...[0, 1, 2].map((x) => cube([x, 0, 0], '#634870')),
-      cube([0, 1, 0], '#b070cd'),
-      segment([0, 2, 0], [180, 0, 0], '#e1bd84'),
-      cube([2, 1, 0], '#53b88a'),
-      segment([2, 2, 0], [180, 0, 0], '#e1bd84'),
-    ],
-  },
-  leatherworker: {
-    yaw: -9,
-    blocks: [
-      ...[0, 1, 2].flatMap((x) => [
-        cube([x, 0, 1], x === 1 ? strap : leather),
-        segment([x, 1, 1], [180, x === 2 ? 180 : 0, 0], x === 1 ? strap : leather),
-        segment([x, 0, 0], [180, 0, 0], x === 1 ? strap : leatherEdge),
-      ]),
-      cube([2, 1, 0], '#5b3c29'),
-      segment([3, 1, 0], [180, -90, 0], '#c8d9df'),
     ],
   },
 };

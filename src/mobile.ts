@@ -1,6 +1,6 @@
-// Полноэкранный режим и пересчёт размеров при повороте телефона.
-// Раскладка игры — фиксированные 1280×720, вписываются в экран (Scale.FIT); в портрете index.html просит повернуть телефон.
+// Полноэкранный режим и адаптация кадра к размеру окна.
 import type Phaser from 'phaser';
+import { GAME_H, GAME_W } from './ui/theme';
 
 /** Основной ввод — палец (телефон, планшет). */
 const isTouchDevice = typeof window !== 'undefined' && (
@@ -72,18 +72,35 @@ export function fullscreenHelp() {
   return 'Открой игру в отдельной вкладке браузера и снова нажми кнопку «На весь экран».';
 }
 
-/** Поворот и появление/скрытие панелей браузера: размер окна меняется не сразу — пересчитать с запасом. */
+/** Подстраивает кадр при изменении размеров окна и переходе в полноэкранный режим. */
 export function setupViewport(game: Phaser.Game) {
+  const app = document.getElementById('app')!;
+  const fit = () => {
+    const bounds = app.getBoundingClientRect();
+    if (bounds.width === 0 || bounds.height === 0) return;
+    // Scale.FIT масштабирует обе оси одинаково. Дополнительная ширина открывает больше сцены.
+    const width = Math.max(GAME_W, Math.ceil(GAME_H * bounds.width / bounds.height));
+    game.scale.getParentBounds();
+    if (width !== game.scale.width) game.scale.setGameSize(width, GAME_H);
+    else game.scale.refresh();
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refresh = () => {
     clearTimeout(timer);
-    game.scale.refresh();
-    timer = setTimeout(() => game.scale.refresh(), 300);
+    fit();
+    timer = setTimeout(fit, 300);
   };
-  if (isTouchDevice) {
-    window.addEventListener('orientationchange', refresh);
-    window.visualViewport?.addEventListener('resize', refresh);
-  }
-  document.addEventListener('fullscreenchange', refresh);
-  document.addEventListener('webkitfullscreenchange', refresh);
+  const observer = new ResizeObserver(fit);
+  game.events.once('ready', () => {
+    observer.observe(app);
+    document.addEventListener('fullscreenchange', refresh);
+    document.addEventListener('webkitfullscreenchange', refresh);
+    fit();
+  });
+  game.events.once('destroy', () => {
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener('fullscreenchange', refresh);
+    document.removeEventListener('webkitfullscreenchange', refresh);
+  });
 }

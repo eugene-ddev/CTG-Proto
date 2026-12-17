@@ -1,16 +1,17 @@
 // Симулятор баланса боя (docs/battle-rework.md, этап 0). Запуск: `npm run sim`.
-// Прогоняет бои на ядре прототипа и пишет отчёт в tools/sim/report.md:
+// Прогоняет бои на ядре прототипа и пишет отчёт в общую документацию:
 // - оружие против манекена (кулак): ходы до победы, кубов за удар (с переносом остатка), доля боёв до лимита ходов;
-// - матрица побед «оружие × оружие» (каждый билд — под скалирующую стату своего оружия);
+// - матрица побед «оружие × оружие» (каждый билд — под скалирующую характеристику своего оружия);
 // - этап 8: матрица на ур. 3 и «ур. 2/3 против ур. 1» тем же оружием;
 // - матрица побед «приоритет × приоритет» в зеркале (меч против меча);
-// - игрок против ботов (этап 5: боты раскладывают статы слоями, приоритет — под сборку игрока): приоритет по умолчанию
-//   и лучший из «стата первой»;
+// - игрок против ботов (этап 5: боты раскладывают характеристики слоями, приоритет — под сборку игрока): приоритет по умолчанию
+//   и лучший из «характеристика первой»;
 // - фактические крит и уворот против заявленных (проверка марбл-бэгов);
 // - в конце: итог, изменения с прошлого прогона (tools/sim/report.json) и что выбивается из коридоров баланса (BAND):
 //   «явно» — за коридором дальше погрешности, «на грани» — в её пределах; по убыванию перекоса.
 // Первый ход даёт преимущество, поэтому каждая пара играется поровну с обеих сторон.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { simulationReportPath } from './reportPath';
 import { it } from 'vitest';
 import { ITEMS, getBlueprint, getItem, outOfRotation } from '../../src/data/catalog';
 import { STAT_LABEL } from '../../src/data/labels';
@@ -23,7 +24,7 @@ const N = Number(process.env.SIM_N ?? 200);
 const BP = getBlueprint('bp-lobster') as CharacterBlueprint;
 const WEAPONS = ITEMS.filter((item) => item.kind === 'weapon' && !outOfRotation(item.id)).map((item) => item.id);
 
-/** Билд лобстера: m кубов главной статы (по умолчанию 14), 6 Брони, 10 Выносливости, 6 Удачи, 2 второй статы урона. */
+/** Билд лобстера: m кубов главной характеристики (по умолчанию 14), 6 Брони, 10 Выносливости, 6 Удачи, 2 второй характеристики урона. */
 function build(main: 'Strength' | 'Dexterity', m = 14): Stat[] {
   const other = main === 'Strength' ? 'Dexterity' : 'Strength';
   const counts: Array<[Stat, number]> = [[main, m], ['Armor', 6], ['Stamina', 10], ['Luck', 6], [other, 2]];
@@ -32,14 +33,14 @@ function build(main: 'Strength' | 'Dexterity', m = 14): Stat[] {
   return out.slice(0, BP.blocks.length);
 }
 
-/** Боец: оружие в обеих руках (как у ботов и у игрока с двумя руками), сборка под его стату. */
+/** Боец: оружие в обеих руках (как у ботов и у игрока с двумя руками), сборка под его характеристику. */
 function fighter(weaponId: string | null, target?: Stat[], main?: 'Strength' | 'Dexterity', m = 14, level = 1): FighterInput {
   const w = weaponId ? { ...(getItem(weaponId) as EquipmentItem), itemLevel: level } : null;
   const stat = main ?? (w?.scalingStat === 'Strength' ? 'Strength' : 'Dexterity');
   return { name: weaponId ?? 'Кулак', blueprintId: BP.id, blockStats: build(stat, m), equipment: BP.slots.map((s) => (s.type === 'Hand' ? w : null)), target };
 }
 
-/** Кубов главной статы в k-м бою пары: стороны берут 10/14/18 независимо — чтобы не подгонять баланс под одну сборку. */
+/** Кубов главной характеристики в k-м бою пары: стороны берут 10/14/18 независимо — чтобы не подгонять баланс под одну сборку. */
 const mainOf = (k: number, side: 0 | 1) => 10 + 4 * ((side ? Math.floor(k / 3) : k) % 3);
 
 /** Доля побед a над b: N/2 боёв a ходит первым, N/2 — b. */
@@ -158,7 +159,7 @@ function matrixIssues(title: string, m: Matrix, labels: string[], issues: Issue[
 const outside = (value: number, min: number, max: number) => Math.max(min - value, value - max, 0);
 
 it('balance', () => {
-  const out: string[] = [`# Симуляция баланса`, '', `Лобстер (38 кубов), оружие в обеих руках, билд под стату оружия: 10/14/18 кубов главной (в матрицах стороны перебирают независимо), 6 Брони, 10 Выносливости, 6 Удачи. Прочность куба ${BLOCK_DURABILITY}. Боёв на ячейку: ${N} (погрешность ячейки ±${pct(noise(N))}).`, ''];
+  const out: string[] = [`# Симуляция баланса`, '', `Лобстер (38 кубов), оружие в обеих руках, билд под характеристику оружия: 10/14/18 кубов главной (в матрицах стороны перебирают независимо), 6 Брони, 10 Выносливости, 6 Удачи. Прочность куба ${BLOCK_DURABILITY}. Боёв на ячейку: ${N} (погрешность ячейки ±${pct(noise(N))}).`, ''];
   const issues: Issue[] = [];
   const metrics: Record<string, Metric> = {};
   const weaponNames = WEAPONS.map(name);
@@ -216,14 +217,14 @@ it('balance', () => {
   }));
   out.push('## Уровень против уровня тем же оружием', '', table(['Оружие', 'ур. 2 против ур. 1', 'ур. 3 против ур. 1'], levels.map((l) => [l.weapon, pct(l.lv2), pct(l.lv3)])), '');
 
-  // 3) приоритет × приоритет: каждая стата первой, остальное — по умолчанию
+  // 3) приоритет × приоритет: каждая характеристика первой, остальное — по умолчанию
   const orders = DEFAULT_TARGET.map((s) => [s, ...DEFAULT_TARGET.filter((x) => x !== s)] as Stat[]);
   const orderNames = orders.map((o) => `${STAT_LABEL[o[0]]} первой`);
   const pm = matrix(orders.length, (i, j) => winRate((m) => fighter('rustySword', orders[i], undefined, m), (m) => fighter('rustySword', orders[j], undefined, m)));
   out.push('## Приоритет × приоритет (меч против меча)', '', table(['', ...orderNames], cells(pm, orderNames)), '');
 
   // 3б) против ботов: боты той же категории, раскладка слоями по вариантам, их приоритет — под сборку игрока;
-  // игрок — с приоритетом по умолчанию и с лучшим из «стата первой» (какой приоритет выгоден против ботов)
+  // игрок — с приоритетом по умолчанию и с лучшим из «характеристика первой» (какой приоритет выгоден против ботов)
   const bots = WEAPONS.map((w) => {
     const me = fighter(w);
     const opponents = Array.from({ length: N }, (_, k) => generateOpponent(1000 + k, { level: 1, category: BP.category, player: me }));
@@ -316,7 +317,7 @@ it('balance', () => {
   if (borderline.length) out.push('### На грани (в пределах погрешности)', '', ...borderline.map((x) => `- ${x.text}`), '');
 
   const report = out.join('\n');
-  writeFileSync(new URL('./report.md', import.meta.url), report + '\n');
+  writeFileSync(simulationReportPath('report.md'), report + '\n');
   writeFileSync(jsonUrl, JSON.stringify({ n: N, metrics }, null, 1) + '\n');
   console.log(report);
 });

@@ -154,18 +154,18 @@ describe('артефакты', () => {
     expect(b.player.slots[2].artifact?.spent).toBe(true);
   });
 
-  it('Сердце вампира второго уровня лечит на 80% урона атаки четырьмя зарядами', () => {
+  it('Старое Сердце вампира второго уровня лечит по правилам I уровня', () => {
     const sword = item('rustySword');
     const weapon = { ...sword, ability: { ...sword.ability, damage: 20, cooldown: 1, staminaCost: 0, effects: [] } };
     const b = createBattle(4, playerWith('lifestealArtifact', settings, weapon, 2), unarmed);
     b.player.stunned = true;
     breakByPoison(b, 0);
-    expect(b.player.slots[2].artifact?.remaining).toBe(4);
+    expect(b.player.slots[2].artifact?.remaining).toBe(2);
     step(b, { side: 'player', slot: null });
-    expect(b.player.slots[2].artifact?.remaining).toBe(4);
+    expect(b.player.slots[2].artifact?.remaining).toBe(2);
 
     const enemyHp = () => b.enemy.blocks.reduce((total, cube) => total + cube.hp, 0);
-    for (let turn = 1; turn <= 5; turn++) {
+    for (let turn = 1; turn <= 3; turn++) {
       const cube = b.player.blocks[3];
       cube.hp = cube.maxHp - 80;
       const hpBefore = enemyHp();
@@ -173,14 +173,14 @@ describe('артефакты', () => {
       const events = step(b);
       expect(hpBefore - enemyHp()).toBeGreaterThan(0);
       const heals = events.flatMap((event) => event.t === 'heal' ? [event.hp] : []);
-      if (turn <= 4) {
+      if (turn <= 2) {
         expect(heals).toHaveLength(1);
         const strike = events.find((event) => event.t === 'attack');
         expect(heals[0]).toBeCloseTo(strike!.damage * 0.8);
       } else {
         expect(heals).toEqual([]);
       }
-      expect(events.some((event) => event.t === 'artifactExpire')).toBe(turn === 4);
+      expect(events.some((event) => event.t === 'artifactExpire')).toBe(turn === 2);
     }
   });
 
@@ -212,7 +212,7 @@ describe('артефакты', () => {
     expect(b.player.slots[2].artifact?.remaining).toBe(2);
   });
 
-  it.each(['Strength', 'Stamina'] as const)('руна усиливает оружие вчетверо по кубу статы %s', (stat) => {
+  it.each(['Strength', 'Stamina'] as const)('руна усиливает оружие вчетверо по кубу характеристики %s', (stat) => {
     const sword = item('rustySword');
     const weapon = { ...sword, id: 'practiceSword', pattern: 'carry' as const, ability: { ...sword.ability, damage: 5, staminaCost: 0, effects: [] } };
     const b = createBattle(4, playerWith('doubleDamageArtifact', settings, weapon), {
@@ -273,7 +273,7 @@ describe('артефакты', () => {
     expect(boost.remaining).toBe(0);
   });
 
-  it.each([[1, 4], [2, 6], [3, 8]])('руна уровня %i получает %i зарядов после активации на ходе противника', (level, charges) => {
+  it.each([[1, 4], [2, 4], [3, 4]])('руна уровня %i получает %i зарядов после активации на ходе противника', (level, charges) => {
     const player = playerWith('doubleDamageArtifact', { ...settings, stat: 'Strength' }, null, level);
     const b = createBattle(4, player, { ...unarmed, target: ['Strength'] });
     b.next = 'enemy';
@@ -319,7 +319,8 @@ describe('артефакты', () => {
   });
 
   it.each([['poisonArtifact', 'poison'], ['burnArtifact', 'burn'], ['freezeArtifact', 'freeze']] as const)('%s ограничивает число целей по уровню', (id, effect) => {
-    for (const [level, limit] of [[1, 3], [2, 8], [3, 16]]) {
+    const limit = 3;
+    for (const level of [1, 2, 3]) {
       const b = createBattle(4, playerWith(id, settings, null, level), unarmed);
       const focus = targetBlock(b.player, b.enemy)!;
       const [center, ...neighbours] = b.enemy.blocks.filter((block) => block.index !== focus);
@@ -328,7 +329,7 @@ describe('артефакты', () => {
       for (const block of neighbours) block.pos = [9, 0, 0];
       const targets = [center, ...neighbours].slice(0, limit);
       const events = step(b, { side: 'player', slot: 2 });
-      expect(events).toContainEqual({ t: 'artifact', side: 'player', slot: 2, item: item(id).name, area: { center: center.index, radius: level, cubes: limit } });
+      expect(events).toContainEqual({ t: 'artifact', side: 'player', slot: 2, item: item(id).name, area: { center: center.index, radius: 1, cubes: limit } });
       expect(b.enemy.effects.map((e) => [e.block, e.id])).toEqual(targets.map((blk) => [blk.index, effect]));
       expect(itemRows({ ...item(id), itemLevel: level })).toContainEqual({ label: 'Лимит целей', value: `До ${limit} кубов` });
     }
@@ -394,15 +395,15 @@ describe('артефакты', () => {
     }
   });
 
-  it('щит третьего уровня блокирует шесть попаданий', () => {
+  it('старый щит третьего уровня блокирует два попадания', () => {
     const b = createBattle(4, playerWith(shield, { ...settings, stat: 'Strength' }, null, 3), { ...unarmed, target: ['Strength'] });
     b.player.stunned = true;
     breakByPoison(b, stats.indexOf('Strength'));
-    for (let turn = 1; turn <= 7; turn++) {
+    for (let turn = 1; turn <= 3; turn++) {
       b.next = 'enemy';
       const events = step(b);
-      expect(events.some((e) => e.t === 'attack' && e.outcome === 'shield')).toBe(turn <= 6);
-      expect(events.some((e) => e.t === 'artifactExpire')).toBe(turn === 6);
+      expect(events.some((e) => e.t === 'attack' && e.outcome === 'shield')).toBe(turn <= 2);
+      expect(events.some((e) => e.t === 'artifactExpire')).toBe(turn === 2);
     }
   });
 

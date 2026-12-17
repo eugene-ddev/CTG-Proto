@@ -2,7 +2,7 @@ import type Phaser from 'phaser';
 import { text } from './text';
 import { WOOD, WOOD_COLOR } from './theme';
 
-/** Подпись бойца на деревянном фоне главного экрана. */
+/** Подпись бойца на главном экране. */
 export function fighterName(scene: Phaser.Scene, x: number, y: number, maxWidth: number, name: string) {
   const label = text(scene, x, y, name, { kind: 'display', size: 32, color: WOOD_COLOR.light })
     .setOrigin(0.5)

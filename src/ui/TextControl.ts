@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { isDragRelease } from './dragGuard';
 import { text, type TextOpts } from './text';
-import { WOOD_COLOR } from './theme';
+import { surfacePalette, type ContentSurface } from './theme';
 
 interface TextControlOpts extends TextOpts {
   onClick: () => void;
@@ -28,10 +28,11 @@ export function textControl(scene: Phaser.Scene, x: number, y: number, label: st
   return control;
 }
 
-export function textTab(scene: Phaser.Scene, x: number, y: number, title: string, size: number, onClick: () => void) {
-  return textControl(scene, x, y, title, { kind: 'display', size, color: WOOD_COLOR.inkQuiet, onClick });
+export function textTab(scene: Phaser.Scene, x: number, y: number, title: string, size: number, onClick: () => void, surface?: ContentSurface) {
+  return textControl(scene, x, y, title, { kind: 'display', size, color: surfacePalette(scene, surface).inkQuiet, onClick });
 }
 
-export function selectTextTab(tab: Phaser.GameObjects.Text, active: boolean) {
-  tab.setColor(active ? WOOD_COLOR.ink : WOOD_COLOR.inkQuiet).setFontStyle(active ? 'bold' : '');
+export function selectTextTab(tab: Phaser.GameObjects.Text, active: boolean, surface?: ContentSurface) {
+  const palette = surfacePalette(tab.scene, surface);
+  tab.setColor(active ? palette.ink : palette.inkQuiet).setFontStyle(active ? 'bold' : '');
 }

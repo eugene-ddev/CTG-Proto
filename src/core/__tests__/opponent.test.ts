@@ -33,7 +33,7 @@ describe('генерация ботов', () => {
     expect(seen.has(max - spread)).toBe(true);
   });
 
-  it('оружие — под главную стату, она самая большая; вторая стата оружия не качается', () => {
+  it('оружие — под главную характеристику, она самая большая; вторая характеристика оружия не качается', () => {
     for (let seed = 1; seed < 300; seed++) {
       const o = generateOpponent(seed, { level: 5 });
       const hands = o.equipment.filter((e) => e?.kind === 'weapon');
@@ -78,7 +78,7 @@ describe('генерация ботов', () => {
     expect(seen.size).toBe(ARTIFACT_ITEMS.length);
   });
 
-  it('рюкзак встроен; внутри может быть запасное оружие главной статы', () => {
+  it('рюкзак встроен; внутри может быть запасное оружие главной характеристики', () => {
     let stockedBags = 0;
     for (let seed = 1; seed < 200; seed++) {
       const o = generateOpponent(seed, { level: 5 });
@@ -93,11 +93,11 @@ describe('генерация ботов', () => {
     expect(o).toMatchObject({ rucksack: 'rucksack', bag: [] });
   });
 
-  it('ячейки камней у бота: 0…(уровень−1), не больше 3; уровень игрока — лучшее оружие в руках', () => {
+  it('ячейки камней у бота: 0…(уровень−1), не больше 1; уровень игрока — лучшее оружие в руках', () => {
     expect(gemSlotsAt(1)).toBe(0);
     expect(gemSlotsAt(2)).toBe(1);
-    expect(gemSlotsAt(3)).toBe(2);
-    expect(gemSlotsAt(10)).toBe(3);
+    expect(gemSlotsAt(3)).toBe(1);
+    expect(gemSlotsAt(10)).toBe(1);
     for (let seed = 1; seed < 100; seed++) {
       const o = generateOpponent(seed, { level: 3 });
       for (const w of o.equipment) if (w?.kind === 'weapon') expect(w.gemSlots).toBeLessThanOrEqual(gemSlotsAt(w.itemLevel));

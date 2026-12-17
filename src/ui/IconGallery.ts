@@ -16,7 +16,7 @@ type IconSample = readonly [string, () => Phaser.GameObjects.GameObject];
 type ItemGroup = { title: string; items: Item[] };
 const ITEM_GROUPS: ReadonlyArray<readonly [ItemKind, string]> = [
   ['weapon', 'Оружие'], ['artifact', 'Артефакты'], ['gem', 'Камни'],
-  ['potion', 'Зелья'], ['bag', 'Сумки'], ['resource', 'Ресурсы'],
+  ['potion', 'Зелья'], ['bag', 'Рюкзаки'], ['resource', 'Ресурсы'],
 ];
 
 export function itemIconGroups(): ItemGroup[] {

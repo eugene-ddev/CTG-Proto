@@ -2,7 +2,7 @@
 // в игре); у каждого — сколько рейтинга даст победа и сколько отнимет поражение.
 import { rivalRow, RIVAL_ROW_HEIGHT } from '../ui/RivalRow';
 import Phaser from 'phaser';
-import { activeCharacter, lossRule, seriesLength } from '../core/arena';
+import { activeCharacter, lossRule, rankedArenaUnlocked, seriesLength } from '../core/arena';
 import type { SeriesLength } from '../data/types';
 import { store } from '../game/store';
 import { net, type RivalList } from '../net/client';
@@ -11,6 +11,7 @@ import { PVP_LOSS_WARNING } from '../ui/PvpDialogs';
 import { Card } from '../ui/Panel';
 import { Pager } from '../ui/Pager';
 import { text } from '../ui/text';
+import { SCREEN_CONTENT_BOTTOM } from '../ui/theme';
 import { BaseScene } from './BaseScene';
 import { SCENE, type OpponentSceneData } from './keys';
 
@@ -28,24 +29,25 @@ export class RivalsScene extends BaseScene {
     this.busy = false;
     const s = store.state;
     const run = s.arenaRun?.mode === 'players' ? s.arenaRun : null;
+    if (!run && !rankedArenaUnlocked(s)) return void this.scene.start(SCENE.menu);
     const length = run ? seriesLength(run) : this.selectedSeriesLength;
     // соперник уже выбран — к нему
     if (run?.opp) return void this.scene.start(SCENE.opponent, { charUid: run.charUid } satisfies OpponentSceneData);
     const c = activeCharacter(s);
     this.setupScreen({
-      title: 'Соперники',
+      title: 'Рейтинговая арена',
       kicker: run ? `Бой с игроками · бой ${run.fight} из ${length} · побед ${run.wins}` : `Бой с игроками · боёв в серии ${length}`,
       subtitle: `Твой рейтинг ${store.arena.rating}${lossRule('players') === 'drop' ? ` · ${PVP_LOSS_WARNING}` : ''}`,
       back: run ? null : SCENE.menu,
     });
     if (run) {
-      new Button(this, 150, 676, 'Выйти с арены', {
+      new Button(this, 150, SCREEN_CONTENT_BOTTOM - 25, 'Выйти с арены', {
         variant: 'beige', width: 220, height: 50, size: 18,
         onClick: () => this.leavePvpRun(),
       });
     }
-    const card = new Card(this, 140, 150, 1000, 500, { title: 'Выбери соперника', aside: c ? `твой боец · ${c.name}` : '' });
-    const note = text(this, card.innerW / 2, 200, c ? 'Загрузка списка…' : 'Сначала собери бойца.', { size: 16 }).setOrigin(0.5);
+    const card = new Card(this, 140, 150, 1000, 500, { title: 'Выбери соперника', aside: c ? `твой боец · ${c.name}` : '', transparent: true });
+    const note = text(this, card.innerW / 2, 200, c ? 'Загрузка списка…' : 'Сначала собери бойца.', { size: 16, surface: card.surface }).setOrigin(0.5);
     card.content.add(note);
     if (!c || (s.arenaRun && !run)) {
       if (s.arenaRun && !run) note.setText('Идёт серия с ботами — закончи её, чтобы драться с игроками.');
@@ -72,10 +74,10 @@ export class RivalsScene extends BaseScene {
       this.page = Phaser.Math.Clamp(this.page, 0, pages - 1);
       pager.set(this.page, pages);
       if (!list.opponents.length) {
-        body.add(text(this, w / 2, 190, 'Других игроков с бойцом пока нет.\nОткрой игру вторым игроком: добавь ?profile=имя в адрес страницы.', { size: 16, align: 'center' }).setOrigin(0.5));
+        body.add(text(this, w / 2, 190, 'Других игроков с бойцом пока нет.\nОткрой игру вторым игроком: добавь ?profile=имя в адрес страницы.', { size: 16, align: 'center', surface: card.surface }).setOrigin(0.5));
         return;
       }
-      list.opponents.slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((r, k) => rivalRow(this, body, r, k * RIVAL_ROW_HEIGHT, w, () => this.challenge(r.userId, charUid, length)));
+      list.opponents.slice(this.page * PER_PAGE, (this.page + 1) * PER_PAGE).forEach((r, k) => rivalRow(this, body, r, k * RIVAL_ROW_HEIGHT, w, () => this.challenge(r.userId, charUid, length), card.surface));
     };
     draw();
   }

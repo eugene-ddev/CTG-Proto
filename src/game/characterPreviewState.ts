@@ -4,7 +4,7 @@ import { bagSlots } from '../core/character';
 import { savePreset } from '../core/preset';
 import { WHETSTONE_ID, addItem, type EquippedItem, type PlayerState } from '../core/state';
 import { upgradeCost } from '../core/upgrade';
-import { COMBAT, maxStackOf } from '../data/catalog';
+import { maxStackOf } from '../data/catalog';
 import { STATS, type SeriesLength, type Stat } from '../data/types';
 import { freshState } from './store';
 
@@ -19,25 +19,29 @@ export function characterPreviewState(): PlayerState {
   const base = built?.characters[0];
   if (!built || !base) return initial;
 
-  const sword = built.inventory.find((entry) => entry.itemId === 'rustySword');
-  const club = built.inventory.find((entry) => entry.itemId === 'rustyClub');
-  const axe = built.inventory.find((entry) => entry.itemId === 'rustyAxe');
-  const artifact = built.inventory.find((entry) => entry.itemId === 'reflectionArtifact');
-  const used = [sword?.uid, club?.uid, axe?.uid, artifact?.uid];
   const equipment = [...base.equipment];
-  equipment[0] = sword ? { ...sword, level: 3, cells: 1, gems: ['iceGem'] } : null;
-  equipment[1] = club ? { ...club, level: 2, cells: 1, gems: ['iceGem'] } : null;
-  const rucksackLevel = 2;
-  const bag = bagSlots({ ...base, rucksackLevel });
-  bag[0] = artifact ?? { uid: 'preview-reflectionArtifact', itemId: 'reflectionArtifact', count: 1 };
-  bag[bag.length - 1] = axe ? { ...axe, level: 2, cells: 1, gems: ['fireGem'] } : null;
+  equipment[0] = { uid: 'preview-sword', itemId: 'rustySword', level: 3, cells: 1, gems: ['iceGem'] };
+  equipment[1] = { uid: 'preview-club', itemId: 'rustyClub', level: 2, cells: 0 };
+  const rucksack = { uid: 'preview-rucksack', itemId: 'rucksack' };
+  const bag = bagSlots({ ...base, rucksack });
+  bag[0] = { uid: 'preview-reflectionArtifact', itemId: 'reflectionArtifact', count: 1 };
+  bag[bag.length - 1] = { uid: 'preview-axe', itemId: 'rustyAxe', level: 2, cells: 1, gems: ['fireGem'], count: 1 };
   const ready = {
     ...built,
-    inventory: built.inventory.filter((entry) => !used.includes(entry.uid)),
-    characters: [{ ...base, name: 'Черная Моська', equipment, rucksackLevel, bag }],
+    characters: [{ ...base, name: 'Черная Моська', equipment, rucksack, bag, consumables: base.consumables.map((_, cell) => {
+      const sample = [
+        { itemId: 'restoreArmorVial', count: 5 },
+        { itemId: 'restoreStrengthFlask', count: 3 },
+        { itemId: 'restoreLuckBottle', count: 2 },
+      ][cell];
+      return sample ? { ...sample, uid: `preview-potion-${cell}` } : null;
+    }) }],
   };
   const stocked = addItem(ready, WHETSTONE_ID, upgradeCost(2), maxStackOf(WHETSTONE_ID));
-  return savePreset(stocked, base.uid) ?? stocked;
+  const withPotions = addItem(stocked, 'restoreDexterityBottle', 5, maxStackOf('restoreDexterityBottle'));
+  const withBag = addItem(withPotions, 'rucksackLarge');
+  const withSword = addItem(withBag, 'rustySword', 1, maxStackOf('rustySword'));
+  return savePreset(withSword, base.uid) ?? withSword;
 }
 
 /** Демонстрационная серия с двумя рядами рюкзака и зельем, которое можно выпить. */
@@ -49,7 +53,7 @@ export function opponentPreviewState(length: SeriesLength = 3): PlayerState {
   const equipment = [...base.equipment];
   equipment[0] = { ...demoItem('rustySword', 2), cells: 1, gems: ['iceGem'] };
   equipment[1] = demoItem('rustyDagger', 1);
-  const fighter = { ...base, equipment, brokenBlocks: [0], rucksackLevel: COMBAT.characterUpgrades.rucksackLevels.length };
+  const fighter = { ...base, equipment, brokenBlocks: [0], rucksack: demoItem('rucksackHuge', 1) };
   const bag = bagSlots(fighter);
   bag[bag.length - 1] = { ...demoItem('rustySpear', 1), count: 1 };
   const ready = { ...state, characters: [{ ...fighter, bag }] };

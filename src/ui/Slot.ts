@@ -39,6 +39,8 @@ export class Slot extends Phaser.GameObjects.Container {
   private countText?: Phaser.GameObjects.Text;
   private gemPips?: Phaser.GameObjects.Container;
   private hovered = false;
+  private readonly clickable: boolean;
+  private enabled = true;
   private selected = false;
   private dropTarget = false;
   /** Отпускание после перетаскивания — не клик. */
@@ -49,6 +51,7 @@ export class Slot extends Phaser.GameObjects.Container {
   constructor(scene: Phaser.Scene, x: number, y: number, opts: SlotOpts = {}) {
     super(scene, x, y);
     const s = (this.size = opts.size ?? 72);
+    this.clickable = Boolean(opts.onClick);
     const half = s / 2;
     const wood = usesWoodTheme(scene);
     const palette = wood ? WOOD_COLOR : COLOR;
@@ -81,14 +84,14 @@ export class Slot extends Phaser.GameObjects.Container {
     }
     this.frame = scene.add.graphics();
     this.add(this.frame);
-    this.hit = scene.add.zone(0, 0, s, s).setInteractive({ useHandCursor: !!opts.onClick });
+    this.hit = scene.add.zone(0, 0, s, s).setInteractive({ useHandCursor: this.clickable });
     this.add(this.hit);
 
     this.hit.on('pointerover', () => this.highlight(true));
     this.hit.on('pointerout', () => this.highlight(false));
     if (opts.onClick) this.hit.on('pointerup', () => {
       if (isDragRelease(this.scene)) return;
-      if (!this.suppressClick) opts.onClick!();
+      if (this.enabled && !this.suppressClick) opts.onClick!();
       this.suppressClick = false;
     });
     if (opts.tooltip) attachTooltip(this.hit, opts.tooltip);
@@ -166,6 +169,16 @@ export class Slot extends Phaser.GameObjects.Container {
     return this;
   }
 
+  /** Заблокировать выбор, сохранив подсказку. */
+  setEnabled(on: boolean) {
+    if (this.enabled === on) return this;
+    this.enabled = on;
+    if (this.hit.input) this.hit.input.cursor = on && this.clickable ? 'pointer' : '';
+    this.setAlpha(on ? 1 : 0.48);
+    this.drawFrame();
+    return this;
+  }
+
   /** Цветовой акцент состояния слота. */
   setAccent(color: number | null) {
     this.accent = color ?? undefined;
@@ -189,7 +202,7 @@ export class Slot extends Phaser.GameObjects.Container {
     const h = this.size / 2;
     this.frame.clear();
     const gold = this.accent === COLOR.highlight || this.accent === WOOD_COLOR.highlight;
-    const visible = this.dropTarget || this.selected || this.hovered || gold;
+    const visible = this.enabled && (this.dropTarget || this.selected || this.hovered || gold);
     if (visible) {
       const key = rectangularGlowTexture(this.scene, this.dropTarget ? 'green' : 'gold');
       if (this.glow.texture.key !== key) this.glow.setTexture(key);

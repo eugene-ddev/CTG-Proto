@@ -1,3 +1,4 @@
+import { START_CUBES, cubeStacks } from '../../data/cubes';
 import { describe, expect, it } from 'vitest';
 import { BLUEPRINTS, START, maxStackOf } from '../../data/catalog';
 import type { CharacterBlueprint, Stat } from '../../data/types';
@@ -28,6 +29,8 @@ describe('действия', () => {
     expect(a.characters).toHaveLength(1);
     expect(cubeCount(a)).toBe(cubeCount(fresh()) - waran.blocks.length);
     expect(stateHash(a)).toBe(stateHash(b));
+    expect(applyAction(a, 'craft', [{ ...craftWaran, manual: false, count: 2 }], ctx)).toBeNull();
+    expect(applyAction(a, 'craft', [{ ...craftWaran, count: 2 }], ctx)?.characters).toHaveLength(2);
   });
 
   it('серия: противник зависит от seed, выход и сдача восстанавливают кубы', () => {
@@ -56,13 +59,13 @@ describe('действия', () => {
   it('переносит весь рюкзак одним действием, объединяет стопки и сохраняет свойства оружия', () => {
     const base = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
     const sword = { uid: 'bag-sword', itemId: 'rustySword', count: 1, level: 3, cells: 2, gems: ['iceGem'] };
-    const fighter = { ...base.characters[0], rucksackLevel: 2, bag: [
-      { uid: 'bag-cubes', itemId: CUBE_ID, count: 60 }, null, sword, null, null, null,
+    const fighter = { ...base.characters[0], rucksack: { uid: 'bag-equipped', itemId: 'rucksack' }, bag: [
+      { uid: 'bag-cubes', itemId: 'cube-Armor', count: 60 }, null, sword, null, null, null,
     ] };
-    const s = { ...base, characters: [fighter], inventory: [{ uid: 'inv-cubes', itemId: CUBE_ID, count: 470 }] };
+    const s = { ...base, characters: [fighter], inventory: [{ uid: 'inv-cubes', itemId: 'cube-Armor', count: 470 }] };
     const next = applyAction(s, 'takeAllFromBag', [fighter.uid], ctx)!;
     expect(next.characters[0]).toEqual({ ...fighter, bag: Array(6).fill(null) });
-    expect(next.inventory.filter((entry) => entry.itemId === CUBE_ID).map((entry) => entry.count)).toEqual([500, 30]);
+    expect(next.inventory.filter((entry) => entry.itemId === 'cube-Armor').map((entry) => entry.count)).toEqual([500, 30]);
     expect(next.inventory.find((entry) => entry.uid === sword.uid)).toEqual(sword);
     expect(fighter.bag[2]).toBe(sword);
     expect(applyAction(next, 'takeAllFromBag', [fighter.uid], ctx)).toBeNull();
@@ -71,7 +74,7 @@ describe('действия', () => {
   it('применяет к выгрузке рюкзака те же ограничения серии, что и к одной стопке', () => {
     const base = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
     const char = base.characters[0];
-    const pile = base.inventory.find((entry) => entry.itemId === CUBE_ID)!;
+    const pile = base.inventory.find((entry) => entry.itemId === 'cube-Armor')!;
     const packed = applyAction(base, 'putInBag', [char.uid, 0, pile.uid], ctx)!;
     const run = applyAction(packed, 'startRun', [char.uid], ctx)!;
     expect(applyAction(run, 'takeAllFromBag', [char.uid], ctx)).not.toBeNull();
@@ -224,15 +227,16 @@ describe('аргументы действий', () => {
       if (r?.result.win) won = r;
     }
     expect(won?.result.enemyBroken).toBeGreaterThan(0);
-    const index = won!.loot.findIndex((entry) => entry.itemId === CUBE_ID);
-    expect(won!.loot[index]).toEqual({ itemId: CUBE_ID, count: won!.result.enemyBroken });
+    const index = won!.loot.findIndex((entry) => entry.itemId.startsWith('cube-'));
+    const cubeLoot = won!.loot.filter((entry) => entry.itemId.startsWith('cube-'));
+    expect(cubeLoot.reduce((sum, entry) => sum + entry.count, 0)).toBe(won!.result.enemyBroken);
     const direct = applyAction(won!.state, 'lootTake', [index, undefined], ctx)!;
     const viaJson = applyAction(won!.state, 'lootTake', JSON.parse(JSON.stringify([index, undefined])), ctx)!;
     expect(stateHash(viaJson)).toBe(stateHash(direct));
     // вещь действительно в рюкзаке, а не «в ячейке null»
     const bag = viaJson.characters[0].bag;
     expect(bag.filter(Boolean)).toHaveLength(1);
-    expect(bag[0]).toMatchObject({ itemId: CUBE_ID, count: won!.result.enemyBroken });
+    expect(bag[0]).toMatchObject(won!.loot[index]);
     expect(Object.keys(bag).every((k) => /^\d+$/.test(k))).toBe(true);
     expect(viaJson.loot!.entries).toHaveLength(won!.loot.length - 1);
   });
@@ -259,7 +263,7 @@ describe('серии двух видов', () => {
     }
     expect(run.arenaRun).toBeNull();
     expect(run.characters[0].equipment[0]?.itemId).toBe('rustySword');
-    expect(run.characters[0].rucksackLevel).toBe(1);
+    expect(run.characters[0].rucksack?.itemId).toBe('pouch');
   });
 
   it('серия с игроками: бой со снимком, рейтинг по Эло, поражение удаляет бойца со всем снаряжением', async () => {
@@ -324,24 +328,18 @@ describe('стартовый набор и выдача ресурсов в от
     const { ITEMS } = await import('../../data/catalog');
     const s = createInitialState(START, BLUEPRINTS.map((b) => b.id), maxStackOf, ITEMS.map((i) => i.id));
     expect(s.inventory.map(({ itemId, count }) => ({ itemId, count }))).toEqual([
-      { itemId: CUBE_ID, count: 500 },
-      { itemId: CUBE_ID, count: 500 },
+      ...cubeStacks(START_CUBES),
       { itemId: 'parchment', count: 2 },
     ]);
     expect(s.unlockedBlueprints).toEqual(['bp-waran', 'bp-sword']);
   });
 
-  it('стартовый режим «все предметы» учитывает заданное количество и встроенные предметы', async () => {
+  it('стартовый режим «все предметы» учитывает заданное количество', async () => {
     const { ITEMS } = await import('../../data/catalog');
     const start = { ...START, allItems: true, allItemsCounts: { whetstone: 10 } };
     const s = createInitialState(start, BLUEPRINTS.map((b) => b.id), maxStackOf, ITEMS.map((i) => i.id));
     for (const item of ITEMS) {
-      if (item.id === CUBE_ID) continue;
       const stacks = s.inventory.filter((e) => e.itemId === item.id);
-      if (item.kind === 'potion' || item.kind === 'bag') {
-        expect(stacks, item.id).toEqual([]);
-        continue;
-      }
       const listed = item.id === 'whetstone' ? 10 : undefined;
       expect(stacks.map((e) => e.count), item.id).toEqual([listed ?? maxStackOf(item.id)]);
     }
@@ -355,15 +353,13 @@ describe('стартовый набор и выдача ресурсов в от
     for (const id of [CUBE_ID, 'rustySword', 'not-a-resource']) expect(applyAction(before, 'debugAddResource', [id], ctx)).toBeNull();
   });
 
-  it('действия прокачки: набор алхимика улучшает одно зелье, набор кожевника — рюкзак', () => {
+  it('действие equip заменяет подсумок рюкзаком', () => {
     let s = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
-    s = stocked(s, 'alchemistKit', 'leatherworkerKit');
+    s = stocked(s, 'rucksack');
     const uid = s.characters[0].uid;
-    s = applyAction(s, 'upgradePotion', [uid, 'Strength'], ctx)!;
-    expect(s.characters[0].potions.Strength).toEqual({ level: 2, charges: 5 });
-    expect(s.characters[0].potions.Armor).toEqual({ level: 1, charges: 5 });
-    s = applyAction(s, 'upgradeRucksack', [uid], ctx)!;
-    expect(s.characters[0].rucksackLevel).toBe(2);
+    const item = s.inventory.find(e => e.itemId === 'rucksack')!;
+    s = applyAction(s, 'equip', [uid, 'rucksack', item.uid], ctx)!;
+    expect(s.characters[0].rucksack?.itemId).toBe('rucksack');
     expect(bagSlots(s.characters[0])).toHaveLength(6);
     expect(s.characters[0].skinId).toBeUndefined();
     expect(applyAction(s, 'setSkin', [uid, 'waran-rock'], ctx)).toBeNull();
@@ -371,29 +367,68 @@ describe('стартовый набор и выдача ресурсов в от
     expect(applyAction(s, 'setSkin', [uid, 'waran-albino'], ctx)).toBeNull();
   });
 
-  it('артефакт улучшается в инвентаре и в слоте за два и три набора, уровень переносится в снимок PvP', () => {
+  it('в ячейку расходников попадают только зелья, израсходованный стак можно пополнить или снять', () => {
     let s = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
-    s = stocked(s, 'lifestealArtifact', 'jewelerKit');
+    s = addItem(s, 'restoreStrengthBottle', 10, maxStackOf('restoreStrengthBottle'));
+    const [first, second] = s.inventory.filter(e => e.itemId === 'restoreStrengthBottle');
+    const c = s.characters[0];
+    const cell = 4;
+    const broken = c.blockStats.flatMap((stat, i) => stat === 'Strength' ? [i] : []);
+    s = { ...s, characters: [{ ...c, brokenBlocks: broken }] };
+    expect(applyAction(s, 'putConsumable', [c.uid, cell, s.inventory[0].uid], ctx)).toBeNull();
+    expect(applyAction(s, 'putConsumable', [c.uid, 6, first.uid], ctx)).toBeNull();
+    s = applyAction(s, 'putConsumable', [c.uid, cell, first.uid], ctx)!;
+    expect(applyAction(s, 'drinkPotionAt', [c.uid, cell], ctx)).toBeNull();
+    s = applyAction(s, 'startRun', [c.uid, 3], ctx)!;
+    s = applyAction(s, 'drinkPotionAt', [c.uid, cell], ctx)!;
+    expect(s.characters[0].brokenBlocks).toHaveLength(Math.max(0, broken.length - 8));
+    expect(s.characters[0].consumables[cell]?.count).toBe(4);
+    s = applyAction(s, 'endRun', [], ctx)!;
+    s = applyAction(s, 'putConsumable', [c.uid, cell, second.uid], ctx)!;
+    expect(s.characters[0].consumables[cell]?.count).toBe(5);
+    expect(itemCount(s, first.itemId)).toBe(4);
+    s = applyAction(s, 'takeConsumable', [c.uid, cell], ctx)!;
+    expect(s.characters[0].consumables[cell]).toBeNull();
+    expect(itemCount(s, first.itemId)).toBe(9);
+  });
+
+  it('переносит и меняет местами целые стаки расходников, в том числе в серии', () => {
+    const s = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
+    const c = s.characters[0];
+    const first = { uid: 'first', itemId: 'restoreStrengthBottle', count: 2 };
+    const second = { uid: 'second', itemId: first.itemId, count: 3 };
+    const slots = [first, second, null, null, null, null];
+    const ready = { ...s, characters: [{ ...c, consumables: slots }] };
+    const moved = applyAction(ready, 'moveConsumable', [c.uid, 0, 5], ctx)!;
+    expect(moved.characters[0].consumables).toEqual([null, second, null, null, null, first]);
+    expect(moved.inventory).toBe(ready.inventory);
+    expect(ready.characters[0].consumables).toEqual([first, second, null, null, null, null]);
+
+    const running = applyAction(moved, 'startRun', [c.uid, 3], ctx)!;
+    const swapped = applyAction(running, 'moveConsumable', [c.uid, 5, 1], ctx)!;
+    expect(swapped.characters[0].consumables).toEqual([null, first, null, null, null, second]);
+    for (const [from, to] of [[0, 1], [1, 1], [1, 6], [1, 1.5], [-1, 1]]) {
+      expect(applyAction(swapped, 'moveConsumable', [c.uid, from, to], ctx)).toBeNull();
+    }
+  });
+
+  it('наборы улучшают выбранный стак и надетый рюкзак', () => {
+    let s = applyAction(fresh(), 'craft', [craftWaran], ctx)!;
+    s = stocked(s, 'alchemistKit', 'leatherworkerKit');
+    s = addItem(s, 'restoreStrengthVial', 2, 5);
     const charUid = s.characters[0].uid;
-    const uid = s.inventory.find((e) => e.itemId === 'lifestealArtifact')!.uid;
-    const slot = waran.slots.findIndex((sl) => sl.type === 'Artifact');
-    const inv = { kind: 'inv', uid };
-    expect(applyAction(s, 'upgradeWeapon', [inv], ctx)).toBeNull();
-    expect(applyAction(s, 'upgradeArtifact', [inv], ctx)).toBeNull();
-    s = addItem(s, 'jewelerKit', 3, maxStackOf('jewelerKit'));
-    s = applyAction(s, 'upgradeArtifact', [inv], ctx)!;
-    expect(s.inventory.find((e) => e.uid === uid)?.level).toBe(2);
-    expect(itemCount(s, 'jewelerKit')).toBe(2);
-    s = applyAction(s, 'equip', [charUid, slot, uid], ctx)!;
-    const equip = { kind: 'equip', charUid, slot };
-    expect(applyAction(s, 'upgradeArtifact', [equip], ctx)).toBeNull();
-    s = stocked(s, 'jewelerKit');
-    const arena = applyAction(s, 'startRun', [charUid], ctx)!;
-    expect(applyAction(arena, 'upgradeArtifact', [equip], ctx)).toBeNull();
-    expect(applyAction(s, 'upgradeArtifact', [{ ...equip, slot: String(slot) }], ctx)).toBeNull();
-    s = applyAction(s, 'upgradeArtifact', [equip], ctx)!;
-    expect(snapshotOf(s.characters[0]).equipment[slot]?.level).toBe(3);
-    expect(itemCount(s, 'jewelerKit')).toBe(0);
-    expect(applyAction(addItem(s, 'jewelerKit', 3, maxStackOf('jewelerKit')), 'upgradeArtifact', [equip], ctx)).toBeNull();
+    const stack = s.inventory.find((e) => e.itemId === 'restoreStrengthVial')!;
+    const inv = { kind: 'inv', uid: stack.uid };
+    const rucksack = { kind: 'rucksack', charUid };
+    const run = applyAction(s, 'startRun', [charUid], ctx)!;
+    expect(applyAction(run, 'upgradeRucksack', [rucksack], ctx)).toBeNull();
+    expect(applyAction(s, 'upgradeRucksack', [inv], ctx)).toBeNull();
+    s = applyAction(s, 'upgradePotion', [inv], ctx)!;
+    expect(s.inventory.find((e) => e.uid === stack.uid)).toMatchObject({ itemId: 'restoreStrengthFlask', count: 2 });
+    expect(itemCount(s, 'alchemistKit')).toBe(0);
+    expect(applyAction(s, 'upgradePotion', [inv], ctx)).toBeNull();
+    s = applyAction(s, 'upgradeRucksack', [rucksack], ctx)!;
+    expect(s.characters[0].rucksack?.itemId).toBe('rucksack');
+    expect(itemCount(s, 'leatherworkerKit')).toBe(0);
   });
 });

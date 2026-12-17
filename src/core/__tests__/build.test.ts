@@ -57,7 +57,7 @@ describe('порядок сборки', () => {
   });
 });
 
-describe('распределение стат', () => {
+describe('распределение характеристик', () => {
   it('по умолчанию пропорционально baseStats, сумма = число блоков', () => {
     const lobster = getBlueprint('bp-lobster');
     if (lobster.kind !== 'character') throw new Error();
@@ -66,7 +66,7 @@ describe('распределение стат', () => {
     expect([c.Strength, c.Stamina, c.Dexterity].sort()).toEqual([12, 13, 13]);
     expect(c.Armor + c.Intelligence + c.Luck).toBe(0);
   });
-  it('кисть берёт свою стату, пока квота не кончилась, потом — следующую с остатком', () => {
+  it('кисть берёт свою характеристику, пока квота не кончилась, потом — следующую с остатком', () => {
     const target = { Armor: 1, Strength: 2, Dexterity: 0, Intelligence: 0, Stamina: 0, Luck: 0 };
     const assigned = new Map<number, Stat>();
     expect(nextStat(target, assigned, 'Strength')).toBe('Strength');
@@ -84,7 +84,7 @@ describe('ручной цвет', () => {
     const t = C({ Strength: 5, Dexterity: 5 });
     expect(countsAfterPaint(t, new Map(), 'Dexterity', 10)).toBe(t);
   });
-  it('квоты нет — берём у статы с наибольшим запасом', () => {
+  it('квоты нет — берём у характеристики с наибольшим запасом', () => {
     const t = C({ Strength: 4, Dexterity: 2, Stamina: 4 });
     const a = new Map<number, Stat>([[0, 'Dexterity'], [1, 'Dexterity'], [2, 'Stamina'], [3, 'Stamina'], [4, 'Stamina']]);
     // запас: сила 4, выносливость 1 → берём у силы

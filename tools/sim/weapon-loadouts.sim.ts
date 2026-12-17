@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { simulationReportPath } from './reportPath';
 import { it } from 'vitest';
 import { COMBAT, ITEMS, equipmentAbility, getBlueprint, outOfRotation, weaponPerk, weaponStrike } from '../../src/data/catalog';
 import type { CharacterBlueprint, EquipmentItem, Stat } from '../../src/data/types';
@@ -141,6 +142,6 @@ it('сравнивает оружие на всех уровнях и в обо�
     '## Методика', '',
     `На уровень, оружие и вариант экипировки — ${samples * shapes.length} боёв отдельно в каждом режиме. Модели — Варан и Лобстер, противник того же размера и уровня. У каждого бойца варьируются состав и раскладка кубов. Фокус игрока по умолчанию. Другое оружие в смешанной паре равномерно выбирается из оставшихся типов. В PvP первый ход делится поровну и сравниваются сборки с одинаковым числом вооружённых рук. В PvE игрок начинает первым, у бота обычно два оружия и генерация арены на заданном уровне. Бойцы игрока без камней и артефактов, боты используют штатную генерацию камней. Каждый бой начинается без накопленных повреждений.`, '',
   ].join('\n');
-  writeFileSync(new URL('./weapon-loadouts.md', import.meta.url), report, 'utf8');
+  writeFileSync(simulationReportPath('weapon-loadouts.md'), report, 'utf8');
   console.log(report);
 }, 600_000);

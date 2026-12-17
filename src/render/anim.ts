@@ -3,7 +3,7 @@
 // Время ключей — доля длительности клипа 0..1. Между ключами — плавная интерполяция по компонентам,
 // как у эйлеровых кривых Unity.
 import type { ArtifactEffect, BlockGeometry, EffectId, Vec3 } from '../data/types';
-import { eulerMatrix, mmul, mul, type Mat3, type PlacedBlock } from './iso';
+import { bounds, eulerMatrix, mmul, mul, prepareModel, type Mat3, type PlacedBlock } from './iso';
 
 /** Повороты модели: перёд (+Z) смотрит вправо-вниз / влево-вниз по диагонали — бойцы вполоборота друг к другу. */
 export const FACE_RIGHT = 180;
@@ -115,23 +115,65 @@ export const ARTIFACT_BLOCK_GLOW: Record<ArtifactBlockGlow, { edge: number; high
 
 export const EFFECT_TINT: Record<EffectId, number> = { burn: 0xff7a1a, poison: 0x62f03c, freeze: 0x7fd4ff, shield: 0x7fb8ff };
 
-export const battleArtifactScale = (active: boolean, bump: number) => active ? 1.35 + 0.22 * bump : 1;
+const ARTIFACT_TURN_MS = 2000;
+export const ARTIFACT_RETURN_MS = 180;
+const ACTIVE_ARTIFACT_SCALE = 1.3;
+const ARTIFACT_APEX_LIFT = 1.6;
+const ACTIVE_ARTIFACT_MIN_LIFT = 1.25;
+
+export interface ActiveArtifact {
+  kind: ArtifactEffect['kind'];
+  spinStart: number;
+}
+
+const artifactMounts = new WeakMap<BlockGeometry[], { pivot: Vec3; center: Vec3 }>();
+
+export function artifactMount(blocks: BlockGeometry[]) {
+  let mount = artifactMounts.get(blocks);
+  if (!mount && blocks.length) {
+    const { min, center } = bounds(prepareModel(blocks));
+    mount = { pivot: [center[0], min[1], center[2]], center };
+    artifactMounts.set(blocks, mount);
+  }
+  return mount;
+}
+
+export function sampleArtifactMotion(now: number, idleLift: number, active?: ActiveArtifact, activation?: { start: number; dur: number }) {
+  const elapsed = activation ? Math.max(0, now - activation.start) : 0;
+  if (activation && elapsed < activation.dur) {
+    const u = elapsed / activation.dur;
+    const lift = idleLift + (ARTIFACT_APEX_LIFT - idleLift) * smooth(u);
+    const growth = smooth(Math.min(1, 2 * u));
+    return { yaw: 360 * u * u, lift, scale: 1 + (ACTIVE_ARTIFACT_SCALE - 1) * growth, bump: Math.sin(Math.PI * u) };
+  }
+
+  if (active) {
+    const turns = (Math.max(0, now - active.spinStart) % ARTIFACT_TURN_MS) / ARTIFACT_TURN_MS;
+    const dip = (1 - Math.cos(turns * 2 * Math.PI)) / 2;
+    const lift = ARTIFACT_APEX_LIFT - (ARTIFACT_APEX_LIFT - ACTIVE_ARTIFACT_MIN_LIFT) * dip;
+    return { yaw: 360 * turns, lift, scale: ACTIVE_ARTIFACT_SCALE, bump: 0 };
+  }
+
+  const remaining = activation ? 1 - smooth(Math.min(1, (elapsed - activation.dur) / ARTIFACT_RETURN_MS)) : 0;
+  const lift = idleLift + (ARTIFACT_APEX_LIFT - idleLift) * remaining;
+  return { yaw: 0, lift, scale: 1 + (ACTIVE_ARTIFACT_SCALE - 1) * remaining, bump: 0 };
+}
 
 /** Артефакты стоят ровно (без наклона оружия), только чуть покачиваются вверх-вниз. */
 export const artifactPose = (bob: number): Pose => ({ rot: [0, 0, 0], pos: [0, bob, 0] });
 
 export function idleItemPose(artifact: boolean, slot: number, elapsed?: number): Pose {
   const phase = elapsed === undefined ? 0 : (((elapsed / IDLE_PERIOD_MS + slot * 0.21) % 1) + 1) % 1;
-  return artifact ? artifactPose(0.15 * Math.sin(phase * Math.PI * 2)) : samplePose(IDLE_KEYS, phase);
+  return artifact ? artifactPose(elapsed === undefined ? 0 : 0.15 * (1 + Math.sin(phase * Math.PI * 2))) : samplePose(IDLE_KEYS, phase);
 }
 
 /**
  * Блоки предмета в пространстве персонажа: слот (позиция, масштаб из чертежа, зеркало для левой руки)
- * ∘ поза Root ∘ модель предмета (масштаб корня префаба). extra — подъём и увеличение (срабатывание артефакта).
+ * ∘ поза Root ∘ модель предмета (масштаб корня префаба). Pivot задаётся в координатах модели.
  */
 export function itemTransform(
   slotPos: Vec3, leftHand: boolean, pose: Pose,
-  scales: { slot?: number; model?: number } = {}, extra: { scale?: number; lift?: number } = {},
+  scales: { slot?: number; model?: number } = {}, extra: { scale?: number; lift?: number; pivot?: Vec3 } = {},
 ) {
   const k = (scales.slot ?? SLOT_SCALE) * (extra.scale ?? 1);
   const s: Mat3 = [[leftHand ? -k : k, 0, 0], [0, k, 0], [0, 0, k]];
@@ -139,13 +181,14 @@ export function itemTransform(
   const r = eulerMatrix(pose.rot).map((row) => row.map((v) => v * mk)) as Mat3;
   const m = mmul(s, r);
   const off = mul(s, pose.pos);
-  const t: Vec3 = [slotPos[0] + off[0], slotPos[1] + off[1] + (extra.lift ?? 0), slotPos[2] + off[2]];
+  const pivot = extra.pivot ? mul(m, extra.pivot) : [0, 0, 0];
+  const t: Vec3 = [slotPos[0] + off[0] - pivot[0], slotPos[1] + off[1] + (extra.lift ?? 0) - pivot[1], slotPos[2] + off[2] - pivot[2]];
   return { m, t };
 }
 
 export function placeItem(
   blocks: BlockGeometry[], slotPos: Vec3, leftHand: boolean, pose: Pose,
-  scales?: { slot?: number; model?: number }, extra?: { scale?: number; lift?: number },
+  scales?: { slot?: number; model?: number }, extra?: { scale?: number; lift?: number; pivot?: Vec3 },
 ): PlacedBlock[] {
   const xf = itemTransform(slotPos, leftHand, pose, scales, extra);
   return blocks.map((b) => ({ ...b, xf }));

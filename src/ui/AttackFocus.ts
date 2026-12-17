@@ -4,57 +4,59 @@ import { BLOCK_CHIP_PADDING, BlockChip } from './Slot';
 import { Button } from './Button';
 import { panelHeading } from './PanelHeading';
 import { uiIcon } from './UiIcon';
-import { woodCard } from './woodTextures';
 
 interface AttackFocusOpts {
-  embedded?: boolean;
+  /** В обучении можно двигать только указанную характеристику к началу полосы. null — только просмотр. */
+  guidedStat?: Stat | null;
   onHighlight: (stat: Stat | null) => void;
-  onPreview: (order: readonly Stat[]) => void;
   onCommit: (order: Stat[]) => void;
 }
 
+const FOCUS_INFO = [
+  'Перетащи плашки или используй стрелки, чтобы задать порядок целей. Наведи курсор на плашку, чтобы подсветить кубы этой характеристики у противника.',
+  'Боец ищет первую характеристику в списке, у которой ещё есть целые кубы. Он бьёт по переднему кубу в том столбике, где до цели меньше всего целых кубов.',
+  'Если путь до цели одинаково короткий в нескольких столбиках, боец выбирает тот, у которого характеристика переднего куба стоит выше в списке.',
+].join('\n\n');
+
 export function attackFocus(
   scene: Phaser.Scene, x: number, y: number, width: number, saved: readonly Stat[], counts: Readonly<Record<Stat, number>>,
-  { embedded = false, onHighlight, onPreview, onCommit }: AttackFocusOpts,
+  { guidedStat, onHighlight, onCommit }: AttackFocusOpts,
 ) {
   const root = scene.add.container(x, y);
-  const height = 90;
-  if (!embedded) root.add(woodCard(scene, width, height, 0.32));
-  root.add(panelHeading(scene, 0, embedded ? 13 : -14, 'Фокус атаки', {
-    surface: embedded ? 'parchment' : 'dark',
+  root.add(panelHeading(scene, 0, 13, 'Фокус атаки', {
+    surface: 'arena',
     width,
-    info: 'Перетащи плашки или используй стрелки, чтобы задать порядок целей. Наведи на стату, чтобы подсветить её кубы. Белая линия показывает основные цели первого оружия. Копьё может миновать до двух кубов перед целью.',
+    info: guidedStat === undefined ? FOCUS_INFO : undefined,
+    infoHeight: 420,
   }));
   const gap = 10;
-  const inset = embedded ? 0 : 24;
-  const chipW = (width - 2 * inset - (saved.length - 1) * gap) / saved.length;
+  const chipW = (width - (saved.length - 1) * gap) / saved.length;
   const chipH = 58;
   const arrowW = 30;
   const nextX = chipW / 2 - BLOCK_CHIP_PADDING - arrowW / 2;
   const step = chipW + gap;
-  const yCenter = embedded ? 60 : height / 2;
+  const yCenter = 60;
   const present = (s: Stat) => counts[s] > 0;
   const available = saved.filter(present);
   const order = [...available, ...saved.filter((s) => !present(s))];
   const lastAvailable = available.length - 1;
-  const slotX = (k: number) => inset + chipW / 2 + k * step;
+  const slotX = (k: number) => chipW / 2 + k * step;
   const chips = new Map<Stat, { box: BlockChip; arrows: Button[] }>();
   let dragging = false;
   const saveOrder = () => {
-    // Позиции отсутствующих статов пригодятся в бою с другим противником.
+    // Позиции отсутствующих характеристик пригодятся в бою с другим противником.
     let i = 0;
     onCommit(saved.map((stat) => present(stat) ? order[i++] : stat));
   };
   const layout = (except?: Stat) => {
     order.forEach((s, k) => {
       const ch = chips.get(s)!;
-      ch.arrows[0]?.setEnabled(k > 0);
-      ch.arrows[1]?.setEnabled(k < lastAvailable);
+      ch.arrows[0]?.setEnabled(k > 0 && (guidedStat === undefined || guidedStat === s));
+      ch.arrows[1]?.setEnabled(k < lastAvailable && guidedStat === undefined);
       if (s === except) return;
       scene.tweens.killTweensOf(ch.box);
       scene.tweens.add({ targets: ch.box, x: slotX(k), duration: 140, ease: 'Cubic.easeOut' });
     });
-    onPreview(order);
   };
   order.forEach((s, k) => {
     const n = counts[s];
@@ -74,12 +76,13 @@ export function attackFocus(
           layout();
           saveOrder();
         },
-      }).setEnabled(d < 0 ? k > 0 : k < lastAvailable);
+      }).setEnabled(d < 0 ? k > 0 && (guidedStat === undefined || guidedStat === s) : k < lastAvailable && guidedStat === undefined);
       arrows.push(button);
       box.add(button);
     }
+    if (guidedStat !== undefined && guidedStat !== s) return;
     box.setSize(chipW, chipH).setInteractive({ draggable: true, useHandCursor: true });
-    // наведение — подсветка кубов этой статы у противника
+    // наведение — подсветка кубов этой характеристики у противника
     box.on('pointerover', () => onHighlight(s));
     box.on('pointerout', () => !dragging && onHighlight(null));
 
@@ -93,7 +96,7 @@ export function attackFocus(
       scene.input.setDefaultCursor('grabbing');
     });
     box.on('drag', (_p: Phaser.Input.Pointer, dragX: number) => {
-      box.x = Phaser.Math.Clamp(dragX, slotX(0), slotX(lastAvailable));
+      box.x = Phaser.Math.Clamp(dragX, slotX(0), slotX(guidedStat === undefined ? lastAvailable : k));
       const k2 = Math.round((box.x - slotX(0)) / step);
       const cur = order.indexOf(s);
       if (k2 !== cur) {
@@ -113,6 +116,5 @@ export function attackFocus(
       saveOrder();
     });
   });
-  onPreview(order);
   return root;
 }

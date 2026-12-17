@@ -1,6 +1,7 @@
+import { cubeStacks, splitLegacyCubes } from '../../data/cubes';
 import { describe, expect, it } from 'vitest';
 import { freshState, migrate } from '../store';
-import { CUBE_ID, STATE_VERSION, WHETSTONE_ID, cubeCount, normalizeState } from '../../core/state';
+import { STATE_VERSION, WHETSTONE_ID, cubeCount, itemCount, normalizeState } from '../../core/state';
 import { hasBlueprint, hasItem } from '../../data/catalog';
 
 const legacyShardId = 'cubeShard';
@@ -51,7 +52,7 @@ describe('миграция сейва', () => {
       ],
       models: [
         { uid: 'm1', blueprintId: 'bp-gem-old', blockStats: [] },
-        { uid: 'm2', blueprintId: 'bp-waran' }, // до этапа 5 — без стат
+        { uid: 'm2', blueprintId: 'bp-waran' }, // до этапа 5 — без характеристик
       ],
     };
     const s = migrate(old);
@@ -62,16 +63,16 @@ describe('миграция сейва', () => {
     expect(s.inventory.map((e) => e.itemId)).toEqual(['rustySword']);
     expect('models' in s).toBe(false);
     expect(s.characters).toHaveLength(1); // модель варана стала персонажем, модель удалённого чертежа — нет
-    expect(s.characters[0]).toMatchObject({ name: 'Варан 1', blueprintId: 'bp-waran', brokenBlocks: [], rucksackLevel: 1, potions: { Strength: { level: 1, charges: 5 } } });
+    expect(s.characters[0]).toMatchObject({ name: 'Варан 1', blueprintId: 'bp-waran', brokenBlocks: [], rucksack: { itemId: 'pouch' }, consumables: Array(6).fill(null) });
     expect(s.characters[0].blockStats).toHaveLength(22);
   });
 
-  it('старый надетый рюкзак сохраняет уровень; старые зелья и сумки перестают быть предметами', () => {
+  it('старый рюкзак сохраняет уровень, банки из инвентаря и рюкзака сохраняются', () => {
     const old = {
       ...freshState(),
       version: 4,
       inventory: [
-        { uid: 'i1', itemId: 'restoreStrengthVial', count: 5 },
+        { uid: 'i1', itemId: 'restoreStrengthVial', count: 8 },
         { uid: 'i2', itemId: 'rucksack', count: 1 },
         { uid: 'i3', itemId: WHETSTONE_ID, count: 2 },
       ],
@@ -84,11 +85,50 @@ describe('миграция сейва', () => {
       models: [],
     } as unknown as Parameters<typeof migrate>[0];
     const s = migrate(old);
-    expect(s.characters[0].rucksackLevel).toBe(4);
+    expect(s.characters[0].rucksack).toEqual({ uid: 'bag1', itemId: 'rucksackHuge' });
     expect(s.characters[0].bag).toEqual([null, expect.objectContaining({ itemId: WHETSTONE_ID, count: 2 })]);
-    expect(s.inventory.map((e) => e.itemId)).toEqual([WHETSTONE_ID]);
-    expect(s.characters[0].potions.Strength).toEqual({ level: 2, charges: 5 });
-    expect(s.characters[0].potions.Luck).toEqual({ level: 1, charges: 5 });
+    expect(s.inventory.filter(e => e.itemId === 'restoreStrengthVial').map(e => e.count)).toEqual([5, 5, 3]);
+    expect(s.inventory.some(e => e.itemId === 'rucksack')).toBe(true);
+    expect(s.characters[0].consumables.filter(Boolean)).toEqual([expect.objectContaining({ itemId: 'restoreStrengthFlask', count: 5 })]);
+  });
+
+  it('v10: переносит уровень надетого рюкзака и сохраняет снова доступные наборы', () => {
+    const base = migrate({ ...freshState(), models: [{ uid: 'm1', blueprintId: 'bp-waran' }] });
+    const c = base.characters[0];
+    const kit = { itemId: 'leatherworkerKit', count: 2, uid: 'kit1' };
+    const alchemy = { itemId: 'alchemistKit', count: 1, uid: 'kit2' };
+    const kept = { itemId: WHETSTONE_ID, count: 1, uid: 'stone' };
+    const old = { ...base, version: 10, inventory: [...base.inventory, kit, alchemy], characters: [{
+      ...c, rucksack: undefined, rucksackLevel: 3, bag: [kit, kept], preset: { equipment: [], bag: [alchemy, kept] },
+    }], loot: { charUid: c.uid, entries: [alchemy] } } as unknown as Parameters<typeof normalizeState>[0];
+    const next = normalizeState(old);
+    expect(next.characters[0].rucksack?.itemId).toBe('rucksackLarge');
+    expect(next.characters[0].bag).toEqual([kit, kept]);
+    expect(next.characters[0].preset?.bag).toEqual([alchemy, kept]);
+    expect(next.inventory).toEqual([...base.inventory, kit, alchemy]);
+    expect(next.loot?.entries).toEqual([alchemy]);
+    expect(normalizeState(next)).toBe(next);
+  });
+
+  it('v11 сохраняет цветные запасы и возвращает лишние камни ровно один раз', () => {
+    const base = migrate({ ...freshState(), models: [{ uid: 'm1', blueprintId: 'bp-waran' }] });
+    const [character] = base.characters;
+    const worn = { uid: 'old-weapon', itemId: 'rustySword', level: 2, cells: 3, gems: ['fireGem', 'iceGem', 'poisonGem'] };
+    const artifact = { uid: 'old-artifact', itemId: 'lifestealArtifact', level: 3, count: 1 };
+    const old = {
+      ...base, version: 11,
+      inventory: [...base.inventory, { uid: 'cubes', itemId: 'cube', count: 1000 }, artifact],
+      characters: [{ ...character, brokenBlocks: [0], equipment: [worn], bag: [{ uid: 'carried-cubes', itemId: 'cube', count: 500 }] }],
+    };
+    const next = normalizeState(old);
+    expect(next.characters[0].brokenBlocks).toEqual([]);
+    expect(next.characters[0].equipment[0]).toMatchObject({ level: 2, cells: 1, gems: ['fireGem'] });
+    expect(next.inventory.find((e) => e.uid === artifact.uid)?.level).toBe(1);
+    expect(itemCount(next, 'iceGem')).toBe(1);
+    expect(itemCount(next, 'poisonGem')).toBe(1);
+    const packed = next.characters[0].bag.reduce((sum, e) => sum + (e?.count ?? 0), 0);
+    expect(cubeCount(next) + packed).toBe(cubeCount(base) + 1500);
+    expect(normalizeState(next)).toBe(next);
   });
 
   it('сейв до v2: счётчики кубов и осколков становятся кубами в инвентаре', () => {
@@ -96,7 +136,7 @@ describe('миграция сейва', () => {
     const old = {
       ...base,
       version: 1,
-      inventory: inventory.filter((e) => e.itemId !== CUBE_ID),
+      inventory: inventory.filter((e) => !e.itemId.startsWith('cube-')),
       cubes: 250,
       shards: 10,
       arenaRun: null,
@@ -128,8 +168,8 @@ describe('миграция сейва', () => {
     const s = normalizeState(old);
     expect(cubeCount(s)).toBe(cubeCount(base) + 2);
     expect(s.inventory.some((e) => e.itemId === legacyShardId)).toBe(false);
-    expect(s.characters[0].bag).toEqual([{ uid: 'shards3', itemId: CUBE_ID, count: 2 }, null, null]);
-    expect(s.loot?.entries).toEqual([{ itemId: CUBE_ID, count: 3 }, { itemId: WHETSTONE_ID, count: 2 }]);
+    expect(s.characters[0].bag.filter(Boolean)).toMatchObject(cubeStacks(splitLegacyCubes(2)));
+    expect(s.loot?.entries).toEqual([...cubeStacks(splitLegacyCubes(3)), { itemId: WHETSTONE_ID, count: 2 }]);
     expect(migrate(old)).toEqual(s);
     expect(normalizeState(s)).toBe(s);
   });

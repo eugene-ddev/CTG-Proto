@@ -9,30 +9,42 @@ import { text } from './text';
 import { DEPTH, GAME_W, WOOD_COLOR } from './theme';
 import { attachTooltip } from './Tooltip';
 import { uiIcon, uiIconTexture, type UiIconTone } from './UiIcon';
+import { anchorToEdge } from './viewport';
 
 export const ARENA_ICON_BUTTON = { width: 88, height: 80 } as const;
 export const INFO_ICON_BUTTON_SIZE = 24;
 const INFO_FRAME_SIZE = 18;
 
-/** Компактная кнопка для строк: тонкая рамка и зона нажатия 24 × 24. */
-export function outlinedInfoIconButton(scene: Phaser.Scene, x: number, y: number, tone: UiIconTone, onClick: () => void) {
-  const light = tone === 'light';
-  const color = Phaser.Display.Color.HexStringToColor(light ? WOOD_COLOR.lightQuiet : WOOD_COLOR.inkQuiet).color;
+export function outlinedInfoIcon(scene: Phaser.Scene, x: number, y: number, tone: UiIconTone) {
   const half = INFO_FRAME_SIZE / 2;
   const frame = scene.add.graphics();
   const icon = uiIcon(scene, 'info', tone, 14);
-  const hit = scene.add.zone(0, 0, INFO_ICON_BUTTON_SIZE, INFO_ICON_BUTTON_SIZE).setInteractive({ useHandCursor: true });
-  const draw = (hovered: boolean) => {
+  const root = scene.add.container(x, y, [frame, icon]);
+  let color: number;
+  const setHovered = (hovered: boolean) => {
     frame.clear();
     if (hovered) frame.fillStyle(color, 0.14).fillRoundedRect(-half, -half, INFO_FRAME_SIZE, INFO_FRAME_SIZE, 3);
     frame.lineStyle(1, color, hovered ? 0.95 : 0.55)
       .strokeRoundedRect(0.5 - half, 0.5 - half, INFO_FRAME_SIZE - 1, INFO_FRAME_SIZE - 1, 3);
     icon.setAlpha(hovered ? 1 : 0.76);
   };
+  const setTone = (next: UiIconTone) => {
+    const palette = next === 'light' ? WOOD_COLOR.lightQuiet : WOOD_COLOR.inkQuiet;
+    color = Phaser.Display.Color.HexStringToColor(palette).color;
+    icon.setTexture(uiIconTexture(scene, 'info', next));
+    setHovered(false);
+  };
+  setTone(tone);
+  return { root, setTone, setHovered };
+}
 
+/** Компактная кнопка для строк: тонкая рамка и зона нажатия 24 × 24. */
+export function outlinedInfoIconButton(scene: Phaser.Scene, x: number, y: number, tone: UiIconTone, onClick: () => void) {
+  const { root, setHovered } = outlinedInfoIcon(scene, x, y, tone);
+  const hit = scene.add.zone(0, 0, INFO_ICON_BUTTON_SIZE, INFO_ICON_BUTTON_SIZE).setInteractive({ useHandCursor: true });
   let pressed: number | undefined;
-  hit.on('pointerover', () => draw(true));
-  hit.on('pointerout', () => { pressed = undefined; draw(false); });
+  hit.on('pointerover', () => setHovered(true));
+  hit.on('pointerout', () => { pressed = undefined; setHovered(false); });
   hit.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
     if (pointer.leftButtonDown()) pressed = pointer.id;
   });
@@ -40,12 +52,11 @@ export function outlinedInfoIconButton(scene: Phaser.Scene, x: number, y: number
     if (pressed !== pointer.id) return;
     pressed = undefined;
     if (isDragRelease(scene)) return;
-    draw(false);
+    setHovered(false);
     onClick();
   });
-  draw(false);
-
-  return Object.assign(scene.add.container(x, y, [frame, icon, hit]), { hit });
+  root.add(hit);
+  return Object.assign(root, { hit });
 }
 
 export function addFighterButton(scene: Phaser.Scene, x: number, y: number, width: number, onClick: () => void) {
@@ -71,11 +82,11 @@ export function rewardsButton(scene: Phaser.Scene, x: number, y: number, onClick
 
 export function rucksackShortcutButton(
   scene: Phaser.Scene, x: number, y: number,
-  item: Item, used: number, capacity: number, onClick: () => void,
+  item: Item | null, used: number, capacity: number, onClick: () => void,
   note = 'Посмотреть содержимое и сменить снаряжение.',
 ) {
-  const button = new Button(scene, x, y, '', { variant: 'beige', ...ARENA_ICON_BUTTON, onClick });
-  const icon = scene.add.container(capacity ? -5 : 0, capacity ? -4 : 0, [createItemIcon(scene, item, 38)]);
+  const button = new Button(scene, x, y, '', { variant: 'beige', ...ARENA_ICON_BUTTON, onClick }).setEnabled(!!item);
+  const icon = scene.add.container(capacity ? -5 : 0, capacity ? -4 : 0, [item ? createItemIcon(scene, item, 38) : uiIcon(scene, 'plus', 'dark', 26)]);
   button.addAt(icon, button.getIndex(button.hit));
   const count = text(scene, 26, 22, '', {
     kind: 'mono', size: 10, weight: 700, color: WOOD_COLOR.ink,
@@ -83,7 +94,7 @@ export function rucksackShortcutButton(
   button.addAt(count, button.getIndex(button.hit));
   const setUsage = (used: number, capacity: number) => count.setText(`${used}/${capacity}`).setVisible(capacity > 0);
   setUsage(used, capacity);
-  attachTooltip(button.hit, () => ({ title: 'Рюкзак', note }));
+  attachTooltip(button.hit, () => ({ title: 'Рюкзак', note: item ? note : 'Ячейка рюкзака пуста.' }));
   return Object.assign(button, { setUsage });
 }
 
@@ -101,7 +112,7 @@ export function fullscreenButton(scene: Phaser.Scene, x: number, y: number) {
         const notice = scene.add.container(GAME_W - w - 14, 78, [
           panel(scene, 0, 0, w, note.height + 34, 'light'), note,
         ]).setDepth(DEPTH.tooltip);
-        help = notice;
+        help = anchorToEdge(notice, 'right');
         scene.time.delayedCall(7000, () => notice.destroy());
       });
     },
@@ -114,5 +125,5 @@ export function fullscreenButton(scene: Phaser.Scene, x: number, y: number) {
     document.removeEventListener('webkitfullscreenchange', refreshIcon);
   });
   attachTooltip(button.hit, () => ({ title: isFullscreen() ? 'Выйти из полноэкранного режима' : 'На весь экран' }));
-  return button;
+  return anchorToEdge(button, 'right');
 }

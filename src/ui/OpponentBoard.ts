@@ -1,21 +1,25 @@
 import Phaser from 'phaser';
-import { createFighter, digPreview, normalizeTarget, patternOf, slotDamageValue, type Fighter } from '../core/battle';
+import { createFighter, normalizeTarget, slotDamageValue, type Fighter } from '../core/battle';
 import { bagSlots, characterStats, requirementGap, slotLabel } from '../core/character';
 import { fighterInputOf, type FightSetup } from '../core/fight';
-import { getBlueprint, getItem } from '../data/catalog';
+import { EFFECTS, getBlueprint, getItem, hasItem } from '../data/catalog';
 import { STAT_LABEL_GEN } from '../data/labels';
-import type { CharacterBlueprint, Stat } from '../data/types';
+import type { CharacterBlueprint, Item, Stat } from '../data/types';
 import type { Store } from '../game/store';
 import { attackFocus } from './AttackFocus';
-import { AttackPath } from './AttackPath';
-import { enableRucksackDrag } from './bagDrag';
-import { emptyFighterSlot, fighterCard, type FighterInfoAction } from './FighterCard';
-import { fillItemInfo } from './itemInfo';
+import { enableRucksackDrag, enableSlotDrag } from './bagDrag';
+import { openArtifactTrigger } from './ArtifactTrigger';
+import { focusAtFront, giftCell } from '../game/onboardingPreparation';
+import type { OpponentTutorial } from './OpponentTutorial';
+import { emptyFighterHand, fighterCard, type FighterInfoAction } from './FighterCard';
+import { fillItemInfo, type ItemInfoRow } from './itemInfo';
+import type { Button } from './Button';
 import { Card, dottedLine } from './Panel';
 import { potionBelt, potionBeltHeight, potionBeltWidth } from './PotionBelt';
+import type { PreparationArea } from './PreparationOverview';
 import { confirmDiscard } from './RucksackModal';
 import { rucksackEquipmentRow, rucksackWidget } from './RucksackPanel';
-import { WOOD_COLOR } from './theme';
+import { WOOD_COLOR, surfacePalette } from './theme';
 import { Tooltip } from './Tooltip';
 import { versusMark } from './VersusMark';
 
@@ -25,34 +29,47 @@ interface OpponentBoardOpts {
   enemyName: string;
   showPotions: boolean;
   onRucksackChange: (open: boolean, used: number, capacity: number) => void;
+  tutorial?: OpponentTutorial;
+  guidedLoadout?: () => boolean;
 }
 
 const POTION_SIZE = 34;
 const POTION_MODEL_GAP = 8;
 
+function gemRows(item: Item): ItemInfoRow[] {
+  if (item.kind !== 'weapon') return [];
+  return (item.gems ?? []).flatMap(id => {
+    const gem = hasItem(id) ? getItem(id) : null;
+    return gem?.kind === 'gem' ? [{ label: gem.name, value: gem.effects.map(effect => EFFECTS[effect].name).join(', ') }] : [];
+  });
+}
+
 function showFighterInfo(
   scene: Phaser.Scene, panel: FighterCard, fighter: Fighter, pick: number | null,
   back: () => void, actions: FighterInfoAction[] = [],
 ) {
-  panel.gear.forEach(({ cell }, i) => cell.setSelected(i === pick));
   const slot = pick === null ? undefined : fighter.slots[pick];
-  if (!slot) return panel.showSummary();
+  const showDetails = !!slot && (!!slot.item || slot.type === 'Hand');
+  panel.gear.forEach(({ cell }, i) => cell.setSelected(showDetails && i === pick));
+  if (!showDetails) return panel.showSummary();
   const info = panel.showInfo(back, actions);
-  if (!slot.item) return emptyFighterSlot(scene, info, slot);
+  if (!slot.item) return emptyFighterHand(scene, info);
   const damage = slot.ability?.type === 'ApplyEffect' ? 0 : slotDamageValue(fighter, slot);
   fillItemInfo(scene, info, slot.item, {
+    surface: 'arena',
     iconSize: 84,
     artifactSettings: slot.artifact?.settings,
-    extraRows: damage > 0 ? [{ label: 'Урон бойца', value: String(Math.round(damage * 10) / 10) }] : [],
+    extraRows: [...gemRows(slot.item), ...(damage > 0 ? [{ label: 'Урон бойца', value: String(Math.round(damage * 10) / 10) }] : [])],
   });
 }
 
-/** Оба бойца, зелья, рюкзак и фокус атаки в одной пергаментной панели. */
+/** Общая раскладка бойцов, зелий, рюкзака и фокуса атаки. */
 export function opponentBoard(
   scene: Phaser.Scene, x: number, y: number, width: number, height: number,
   setup: FightSetup, store: Store, opts: OpponentBoardOpts,
 ) {
-  const card = new Card(scene, x, y, width, height, { padding: 26 });
+  const lesson = opts.tutorial;
+  const card = new Card(scene, x, y, width, height, { transparent: true });
   const { content, innerW, innerH } = card;
   const middleGap = 20;
   const sideWidth = Math.floor((innerW - middleGap) / 2);
@@ -66,7 +83,17 @@ export function opponentBoard(
     enemyPick = enemyPick === pick ? null : pick;
     showFighterInfo(scene, enemyPanel, enemy, enemyPick, () => showEnemy(null));
   };
-  const enemyPanel = fighterCard(scene, content, enemyX, sideWidth, sideHeight, enemy, opts.enemyName, showEnemy, { modelTopInset });
+  const enemyPanel = fighterCard(scene, content, enemyX, sideWidth, sideHeight, enemy, opts.enemyName, index => {
+    if (lesson && (!lesson.allows('enemyArtifact') || enemy.slots[index]?.item?.id !== lesson.scenario.finalTrophy)) return;
+    showEnemy(index);
+    lesson?.show('fight');
+  }, { modelTopInset });
+  if (lesson) {
+    lesson.bindArea('enemyInfo', enemyPanel.root, enemyPanel.infoArea);
+    lesson.bindArea('enemyModel', enemyPanel.root, enemyPanel.stage);
+    const rune = enemyPanel.gear.find(({ slot }) => slot.item?.id === lesson.scenario.finalTrophy);
+    if (rune) lesson.bind('enemyArtifact', rune.cell.hit);
+  }
   showEnemy(null);
   const versus = versusMark(scene, innerW / 2, 94);
   const modelTop = enemyPanel.stage.y + modelTopInset;
@@ -76,27 +103,30 @@ export function opponentBoard(
   let character = setup.char;
   let player = createFighter('player', setup.me);
   let playerPanel: FighterCard | undefined;
-  let playerPick: number | null = null;
+  let playerPick: number | null = lesson?.session.attempt === 4 && lesson.session.step === 'ready'
+    ? player.slots.findIndex(slot => slot.item?.kind === 'weapon' && slot.item.gems?.length) : null;
   let bagOpen = false;
   let bagPick: number | null = null;
   let rucksack: ReturnType<typeof rucksackWidget> | undefined;
-  let previewOrder: readonly Stat[] = normalizeTarget(character.target);
-  let preview: number[] = [];
   let highlight: Stat | null = null;
-  const path = new AttackPath(scene);
-  const updatePath = () => {
-    const firstHand = player.slots.find((slot) => slot.type === 'Hand' && slot.ability);
-    preview = digPreview(previewOrder, enemy, enemy.blocks.length, firstHand ? patternOf(firstHand) : 'carry');
-  };
-  const drawPath = () => {
-    path.draw(!bagOpen && highlight ? preview.map((i) => enemyPanel.view.blockWorldPos(i)) : []);
-  };
   const setHighlight = (stat: Stat | null) => {
+    if (lesson?.session.attempt === 2) stat = lesson.scenario.focusStat;
     if (stat === highlight) return;
     highlight = stat;
     enemyPanel.view.setLookOf((i) => !enemy.blocks[i].alive || (stat && enemy.blocks[i].stat !== stat) ? 'broken' : 'solid');
     enemyPanel.view.setOutlineOf((i) => stat && enemy.blocks[i].alive && enemy.blocks[i].stat === stat ? WOOD_COLOR.highlight : undefined);
   };
+
+  const expectedGiftCell = () => lesson ? giftCell(bagSlots(character), lesson.gift) : -1;
+  function equip(index: number, slot: number) {
+    if (lesson) {
+      if ((!lesson.allows('gift') && !lesson.allows('equip')) || slot !== lesson.slot || index !== expectedGiftCell()) return;
+      void lesson.submit('onboardingEquip', index, slot);
+    } else {
+      bagPick = null;
+      if (!store.act('equipFromBag', character.uid, index, slot)) bagPick = index;
+    }
+  }
 
   function showPlayer() {
     const panel = playerPanel!;
@@ -107,7 +137,7 @@ export function opponentBoard(
     if (bagPick === null || !picked?.item) {
       const selected = playerPick === null ? undefined : panel.gear[playerPick];
       const free = cells.some((cell) => !cell);
-      const actions = bagOpen && selected?.slot.item ? [{
+      const actions: FighterInfoAction[] = !lesson && bagOpen && selected?.slot.item ? [{
         label: free ? 'Убрать в рюкзак' : 'Рюкзак полон',
         enabled: free,
         onClick: () => {
@@ -116,6 +146,29 @@ export function opponentBoard(
           if (!store.act('stowToBag', uid, selected.ref)) playerPick = previous;
         },
       }] : [];
+      const artifact = selected?.slot.item;
+      if (selected && artifact?.kind === 'artifact' && artifact.artifact) {
+        const slot = selected.ref;
+        actions.unshift({
+          label: 'Настроить триггер',
+          onButton: button => lesson?.bind('configure', button.hit),
+          onClick: () => {
+            if (lesson && !lesson.allows('configure')) return;
+            openArtifactTrigger(scene, character, slot, artifact.name, settings => {
+              if (lesson) {
+                if (lesson.allows('save')) void lesson.submit('onboardingSetTrigger', slot, settings);
+              } else store.act('setArtifactSettings', uid, slot, settings);
+            }, { mana: player.mana, guided: lesson && {
+              required: lesson.scenario.artifactSettings,
+              onStep: (task, button, dialog) => {
+                lesson.bind(task, button.hit);
+                lesson.bind('dialog', dialog);
+                lesson.show(task);
+              },
+            } });
+          },
+        });
+      }
       showFighterInfo(scene, panel, player, playerPick, () => {
         playerPick = null;
         showPlayer();
@@ -135,21 +188,20 @@ export function opponentBoard(
     const actions = panel.gear.flatMap(({ slot, ref }, i) => {
       const hand = item.kind === 'weapon' && slot.type === 'Hand';
       const artifact = item.kind === 'artifact' && slot.type === 'Artifact';
-      if (!hand && !artifact) return [];
+      if ((!hand && !artifact) || (lesson && ref !== lesson.slot)) return [];
       return [{
         label: hand ? (slot.isLeftHand ? 'В левую руку' : 'В правую руку') : `Слот А${i - 1}`,
         enabled: gap <= 0,
-        onClick: () => {
-          bagPick = null;
-          if (!store.act('equipFromBag', uid, index, ref)) bagPick = index;
-        },
+        onButton: (button: Button) => lesson?.bind('equip', button.hit),
+        onClick: () => equip(index, ref),
       }];
     });
     const info = panel.showInfo(clear, actions);
-    const extraRows = gap > 0 && item.kind === 'weapon'
-      ? [{ label: 'Не хватает', value: `${gap} ${STAT_LABEL_GEN[item.scalingStat]}`, color: WOOD_COLOR.lose }]
+    const extraRows: ItemInfoRow[] = gap > 0 && item.kind === 'weapon'
+      ? [{ label: 'Не хватает', value: `${gap} ${STAT_LABEL_GEN[item.scalingStat]}`, color: surfacePalette(scene, card.surface).lose }]
       : [];
-    fillItemInfo(scene, info, item, { iconSize: 84, count, extraRows });
+    extraRows.push(...gemRows(item));
+    fillItemInfo(scene, info, item, { iconSize: 84, count, extraRows, surface: card.surface });
   }
 
   function renderPlayer() {
@@ -158,19 +210,43 @@ export function opponentBoard(
     rucksack = undefined;
     playerPanel?.root.destroy();
     const panel = fighterCard(scene, content, 0, sideWidth, sideHeight, player, player.name, (index) => {
+      if (lesson) {
+        const ref = panel.gear[index].ref;
+        if (lesson.allows('equip') && bagPick !== null) return equip(bagPick, ref);
+        if (!lesson.allows('worn') || ref !== lesson.scenario.artifactSlot) return;
+      }
       playerPick = bagPick === null && playerPick === index ? null : index;
       bagPick = null;
       showPlayer();
+      lesson?.show('configure');
     }, { inRucksack: bagOpen, modelTopInset });
     playerPanel = panel;
+    if (lesson) {
+      lesson.bindArea('playerInfo', panel.root, panel.infoArea);
+      lesson.bindArea('playerModel', panel.root, panel.stage);
+      const equipped = panel.gear.find(({ ref }) => ref === lesson.slot);
+      if (equipped) {
+        lesson.bind('equippedSlot', equipped.cell.hit);
+        lesson.bind('worn', equipped.cell.hit);
+      }
+    }
     if (yaw !== undefined) panel.view.setYaw(yaw);
     panel.view.setVisible(!bagOpen);
     enemyPanel.setStageVisible(!bagOpen);
     versus.setVisible(!bagOpen);
     if (opts.showPotions && !bagOpen) {
       const { stage } = panel;
-      panel.root.add(potionBelt(scene, character, stage.x + (stage.w - potionBeltWidth(POTION_SIZE)) / 2, stage.y,
-        undefined, { size: POTION_SIZE, round: true, playerStore: store }));
+      const belt = potionBelt(scene, character, stage.x + (stage.w - potionBeltWidth(POTION_SIZE)) / 2, stage.y,
+        undefined, { size: POTION_SIZE, playerStore: store,
+          onButton: (stat, hit) => { if (lesson?.potion === stat) lesson.bind('bottle', hit); },
+          onDrink: lesson && (stat => {
+            if (!lesson.allows('drink')) return;
+            if (stat === lesson.potion) void lesson.submit('onboardingDrinkPotion', stat);
+            else lesson.wrongPotion();
+          }),
+        });
+      panel.root.add(belt);
+      lesson?.bind('belt', belt);
     }
     const cells = bagSlots(character);
     if (bagOpen) {
@@ -182,11 +258,13 @@ export function opponentBoard(
         compact: true,
         selectEmpty: false,
         onSelect: (index) => {
+          if (lesson && (!lesson.allows('gift') || index !== expectedGiftCell())) return;
           bagPick = bagPick === index ? null : index;
           showPlayer();
+          lesson?.show('equip');
         },
         onClose: toggleRucksack,
-        onDiscard: (entry, index) => {
+        onDiscard: lesson || opts.guidedLoadout?.() ? undefined : (entry, index) => {
           const name = getItem(entry.itemId).name;
           confirmDiscard(scene, entry.count > 1 ? `${name} ×${entry.count}` : name, () => {
             // Состояние могло обновиться с сервера, пока подтверждение открыто.
@@ -207,31 +285,44 @@ export function opponentBoard(
       const hands = panel.gear.filter(({ slot }) => slot.type === 'Hand')
         .map(({ cell, ref, slot }) => ({ cell, ref, item: slot.item }));
       const bag = rucksack.cells.map(({ button, item }) => ({ cell: button, item }));
-      enableRucksackDrag(scene, store, uid, hands, bag, rucksack.iconSize, () => { bagPick = null; });
+      if (lesson) {
+        const index = expectedGiftCell();
+        const gift = bag[index];
+        const target = panel.gear.find(({ ref }) => ref === lesson.slot);
+        if (gift && target) {
+          lesson.bind('gift', gift.cell.hit);
+          enableSlotDrag(scene, [gift.cell], [gift.item], rucksack.iconSize, () => equip(index, target.ref), [target.cell]);
+        }
+      } else enableRucksackDrag(scene, store, uid, hands, bag, rucksack.iconSize, () => { bagPick = null; });
     }
     showPlayer();
     opts.onRucksackChange(bagOpen, cells.filter(Boolean).length, cells.length);
   }
 
   function toggleRucksack() {
+    if (lesson && !lesson.allows('bag')) return;
     Tooltip.for(scene).hide();
     bagOpen = !bagOpen;
     bagPick = null;
     setHighlight(null);
-    drawPath();
     renderPlayer();
+    lesson?.show('gift');
   }
 
-  content.add(dottedLine(scene, 0, focusY - 3, innerW));
-  content.add(attackFocus(scene, 0, focusY, innerW, previewOrder, enemy.cubeTotals, {
-    embedded: true,
+  content.add(dottedLine(scene, 0, focusY - 3, innerW, surfacePalette(scene, card.surface).divider));
+  const focus = attackFocus(scene, 0, focusY, innerW, normalizeTarget(character.target), enemy.cubeTotals, {
+    guidedStat: lesson && (lesson.task === 'focus' ? lesson.scenario.focusStat : null),
     onHighlight: setHighlight,
-    onPreview: (order) => {
-      previewOrder = order;
-      updatePath();
+    onCommit: order => {
+      if (!lesson) store.act('setTarget', character.uid, order);
+      else if (lesson.allows('focus') && focusAtFront(order, setup.opp.blockStats, lesson.scenario.focusStat)) {
+        void lesson.submit('onboardingSetFocus', order);
+      }
     },
-    onCommit: (order) => store.act('setTarget', character.uid, order),
-  }));
+  });
+  content.add(focus);
+  lesson?.bind('focus', focus);
+  if (lesson?.session.attempt === 2) setHighlight(lesson.scenario.focusStat);
   renderPlayer();
   const unsubscribe = store.subscribe((state) => {
     const next = state.characters.find(({ uid }) => uid === character.uid);
@@ -240,18 +331,23 @@ export function opponentBoard(
     character = next;
     // Сортировка фокуса атаки не пересоздаёт карточки и не сбрасывает прокрутку.
     if (prev.equipment === next.equipment && prev.brokenBlocks === next.brokenBlocks &&
-        prev.bag === next.bag && prev.potions === next.potions && prev.artifactSettings === next.artifactSettings &&
-        prev.rucksackLevel === next.rucksackLevel && prev.name === next.name && prev.skinId === next.skinId &&
+        prev.bag === next.bag && prev.consumables === next.consumables && prev.artifactSettings === next.artifactSettings &&
+        prev.rucksack === next.rucksack && prev.name === next.name && prev.skinId === next.skinId &&
         prev.blueprintId === next.blueprintId && prev.blockStats === next.blockStats) return;
     player = createFighter('player', fighterInputOf(next));
-    updatePath();
     renderPlayer();
   });
-  scene.events.on(Phaser.Scenes.Events.UPDATE, drawPath);
-  card.once(Phaser.GameObjects.Events.DESTROY, () => {
-    scene.events.off(Phaser.Scenes.Events.UPDATE, drawPath);
-    unsubscribe();
-    path.destroy();
-  });
-  return { toggleRucksack };
+  card.once(Phaser.GameObjects.Events.DESTROY, unsubscribe);
+  const preparationBounds = (area: PreparationArea) => {
+    if (area === 'focus') return [focus.getBounds()];
+    return [playerPanel!, enemyPanel].map(panel => {
+      const rect = area === 'panels' ? panel.infoArea : { ...panel.stage, h: sideHeight - panel.stage.y };
+      const world = panel.root.getWorldTransformMatrix();
+      const topLeft = world.transformPoint(rect.x, rect.y);
+      const bottomRight = world.transformPoint(rect.x + rect.w, rect.y + rect.h);
+      return { x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y };
+    });
+  };
+  return { toggleRucksack, focus, preparationBounds, enemyCard: enemyPanel.root, rucksackBounds: () => rucksack && playerPanel
+    ? [rucksack.root.getBounds(), playerPanel.root.getBounds()] : [] };
 }

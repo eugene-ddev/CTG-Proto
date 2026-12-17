@@ -16,6 +16,7 @@ export class BootScene extends Phaser.Scene {
 
   create() {
     registerWoodTextures(this);
+    this.scene.launch(SCENE.environment);
     this.scene.launch(SCENE.debug);
     this.scene.start(SCENE.login);
   }

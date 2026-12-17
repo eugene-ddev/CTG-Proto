@@ -1,15 +1,15 @@
 import type Phaser from 'phaser';
+import { battleGraphics, type ArenaTheme } from '../game/battleGraphics';
 
 export const GAME_TITLE = 'CUBER ARENA';
 export const GAME_W = 1280;
 export const GAME_H = 720;
+export const TAB_PANEL_TOP = 122;
+export const SCREEN_BOTTOM_MARGIN = 32;
+export const SCREEN_CONTENT_BOTTOM = GAME_H - SCREEN_BOTTOM_MARGIN;
 
 /** Цвета сняты со скринов Unity-клиента. */
 export const COLOR = {
-  bg: 0x2b2c30,
-  bgTop: 0x1d1e22,
-  grid: 0xb4b4b4,
-
   title: '#f2b312', // «НОВЫЙ ПРОТИВНИК»
   ink: '#4a2a12', // тёмно-коричневый текст на пергаменте
   inkQuiet: '#8a6a48',
@@ -29,7 +29,7 @@ export const COLOR = {
   mana: 0x1478c8,
 } as const;
 
-/** Цвета блоков по стате — как BlockTypeColor в клиенте. */
+/** Цвета блоков по характеристике — как BlockTypeColor в клиенте. */
 export const STAT_COLOR = {
   Armor: 0x3a3a3a,
   Strength: 0xd01c1c,
@@ -68,6 +68,37 @@ export const WOOD_COLOR = {
   slotDarkBorder: 0x9d7443,
   highlight: 0xffcf4d,
 } as const;
+
+export const ARENA_FOREGROUND = {
+  dark: { text: WOOD_COLOR.light, quiet: WOOD_COLOR.lightQuiet, active: WOOD_COLOR.title, error: '#ff8a7a', divider: 0xe6e2d8 },
+  light: { text: '#25282d', quiet: '#494c52', active: '#784911', error: WOOD_COLOR.lose, divider: 0x494c52 },
+} as const;
+
+export type ContentSurface = 'parchment' | 'arena';
+
+const ARENA_THEME_KEY = 'screenArenaTheme';
+
+export function setScreenArenaTheme(scene: Phaser.Scene, theme?: ArenaTheme) {
+  scene.data.set(ARENA_THEME_KEY, theme);
+}
+
+export function screenArenaTheme(scene: Phaser.Scene): ArenaTheme {
+  return scene.data?.get(ARENA_THEME_KEY) ?? battleGraphics().arenaTheme;
+}
+
+export function surfacePalette(scene: Phaser.Scene, surface: ContentSurface = 'parchment') {
+  const dark = surface === 'arena' && screenArenaTheme(scene) === 'dark';
+  const base = usesWoodTheme(scene) ? WOOD_COLOR : COLOR;
+  return {
+    dark,
+    ink: dark ? ARENA_FOREGROUND.dark.text : base.ink,
+    inkQuiet: dark ? ARENA_FOREGROUND.dark.quiet : base.inkQuiet,
+    win: dark ? '#9add9b' : base.win,
+    lose: dark ? ARENA_FOREGROUND.dark.error : base.lose,
+    divider: dark ? 0xb69877 : 0x6b4a2a,
+    iconTone: dark ? 'light' as const : 'dark' as const,
+  };
+}
 
 export const WOOD_STAT_COLOR = {
   Armor: 0x3a3d42,

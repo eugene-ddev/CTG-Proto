@@ -3,12 +3,12 @@ import { BLUEPRINTS, COMBAT, START, getBlueprint, getItem } from '../../data/cat
 import type { CharacterBlueprint, Stat } from '../../data/types';
 import { completeCraft } from '../craft';
 import { applyCharacterEdit, cellCounts, editChanges, editCost, editDelta, rebalanceCells, type Cells } from '../edit';
-import { CUBE_ID, addCubes, createInitialState, cubeCount, type PlayerState } from '../state';
+import { addCubes, createInitialState, cubeCount, type PlayerState } from '../state';
 
 const maxStack = (id: string) => { const it = getItem(id); return it.kind === 'potion' ? it.maxStack : 1; };
 const lobster = getBlueprint('bp-lobster') as CharacterBlueprint;
 const stats38 = (): Stat[] => [...Array(13).fill('Strength'), ...Array(13).fill('Dexterity'), ...Array(12).fill('Stamina')];
-const withCubes = (st: PlayerState, n: number) => addCubes({ ...st, inventory: st.inventory.filter((e) => e.itemId !== CUBE_ID) }, n);
+const withCubes = (st: PlayerState, n: number) => addCubes({ ...st, inventory: st.inventory.filter((e) => !e.itemId.startsWith('cube-')) }, n);
 
 function withLobster(): PlayerState {
   const s = createInitialState({ ...START, unlockAllBlueprints: true }, BLUEPRINTS.map((b) => b.id), maxStack);

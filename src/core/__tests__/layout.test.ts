@@ -18,7 +18,7 @@ describe('раскладка слоями спереди назад', () => {
     lobster.blocks.forEach((b, i) => expect(d[i] === 0).toBe(b.pos[2] === front.get(`${Math.round(b.pos[0])},${Math.round(b.pos[1])}`)));
   });
 
-  it('первая стата списка занимает передние кубы, последняя — самые глубокие', () => {
+  it('первая характеристика списка занимает передние кубы, последняя — самые глубокие', () => {
     const d = columnDepths(lobster.blocks);
     const fronts = d.filter((x) => x === 0).length;
     const counts: Partial<Record<Stat, number>> = { Armor: fronts, Intelligence: 4, Stamina: lobster.blocks.length - fronts - 4 };
@@ -29,7 +29,7 @@ describe('раскладка слоями спереди назад', () => {
     expect(q.slice(-4).every((i) => plan.get(i) === 'Intelligence')).toBe(true);
   });
 
-  it('only — раскладываются только отобранные кубы (автосборка после ручной части)', () => {
+  it('only — раскладываются только отобранные кубы', () => {
     const plan = layeredStats(lobster.blocks, { Armor: 5 }, ['Armor'], (i) => i % 2 === 0);
     expect([...plan.keys()].every((i) => i % 2 === 0)).toBe(true);
     expect(plan.size).toBe(5);
@@ -37,13 +37,13 @@ describe('раскладка слоями спереди назад', () => {
 });
 
 describe('боты под геометрию', () => {
-  it('раскладка — один из вариантов конфига: передний слой — стата из начала варианта', () => {
+  it('раскладка — один из вариантов конфига: передний слой — характеристика из начала варианта', () => {
     for (let seed = 1; seed <= 30; seed++) {
       const o = generateOpponent(seed);
       const bp = getBlueprint(o.blueprintId) as CharacterBlueprint;
       const q = frontToBack(bp.blocks);
       const has = (s: Stat) => o.blockStats.includes(s);
-      // хотя бы один вариант совпадает с раскладкой бота: статы идут по frontToBack в порядке варианта
+      // хотя бы один вариант совпадает с раскладкой бота: характеристики идут по frontToBack в порядке варианта
       const fits = COMBAT.layout.bots.some((v) => {
         const seq = [...v, ...(['Armor', 'Strength', 'Dexterity', 'Intelligence', 'Stamina', 'Luck'] as Stat[]).filter((s) => !v.includes(s))].filter(has);
         const got = q.map((i) => o.blockStats[i]).filter((s, k, a) => k === 0 || a[k - 1] !== s);
@@ -53,7 +53,7 @@ describe('боты под геометрию', () => {
     }
   });
 
-  it('приоритет бота: сначала стата оружия игрока, дальше — что мельче', () => {
+  it('приоритет бота: сначала характеристика оружия игрока, дальше — что мельче', () => {
     const blockStats = lobster.blocks.map((_, i) => (i < 14 ? 'Dexterity' : i < 20 ? 'Armor' : 'Stamina')) as Stat[];
     const hand = lobster.slots.findIndex((s) => s.type === 'Hand');
     const sword = getItem('rustySword') as EquipmentItem;

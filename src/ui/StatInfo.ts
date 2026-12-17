@@ -3,7 +3,7 @@ import type { Stat } from '../data/types';
 import { INFO_ICON_BUTTON_SIZE, outlinedInfoIconButton } from './IconControls';
 import { Modal } from './Modal';
 import { text } from './text';
-import { COLOR, WOOD_COLOR, usesWoodTheme } from './theme';
+import { COLOR, WOOD_COLOR, surfacePalette, usesWoodTheme, type ContentSurface } from './theme';
 import type { UiIconTone } from './UiIcon';
 
 export const STAT_DESCRIPTION: Record<Stat, string> = {
@@ -30,14 +30,14 @@ interface StatInfo {
   value: string;
   description: string;
   warning?: string;
-  valueColor?: string;
+  danger?: boolean;
 }
 
 export function openStatInfo(scene: Phaser.Scene, info: StatInfo) {
   const width = 410;
   const wrap = width - 52;
   const palette = usesWoodTheme(scene) ? WOOD_COLOR : COLOR;
-  const value = text(scene, 0, 0, info.value, { kind: 'mono', size: 20, color: info.valueColor ?? (info.warning ? palette.lose : palette.ink) });
+  const value = text(scene, 0, 0, info.value, { kind: 'mono', size: 20, color: info.danger || info.warning ? palette.lose : palette.ink });
   const body = text(scene, 0, value.height + 12, info.description, { size: 17, wrap }).setLineSpacing(4);
   const warning = info.warning
     ? text(scene, 0, body.y + body.height + 10, info.warning, { size: 15, wrap, color: palette.lose }).setLineSpacing(3)
@@ -56,19 +56,19 @@ export function statInfoButton(scene: Phaser.Scene, x: number, y: number, info: 
   return outlinedInfoIconButton(scene, x, y, tone, () => openStatInfo(scene, info));
 }
 
-export function combatStatRow(scene: Phaser.Scene, y: number, width: number, info: StatInfo) {
-  const palette = usesWoodTheme(scene) ? WOOD_COLOR : COLOR;
+export function combatStatRow(scene: Phaser.Scene, y: number, width: number, info: StatInfo, surface?: ContentSurface) {
+  const palette = surfacePalette(scene, surface);
   const valueX = width - INFO_ICON_BUTTON_SIZE - 6;
-  const title = text(scene, 0, 0, info.title, { size: 13 });
+  const title = text(scene, 0, 0, info.title, { size: 13, color: palette.ink });
   const value = text(scene, valueX, 0, info.value, {
     kind: 'mono', size: 13, align: 'right', wrap: valueX - title.width - 10,
-    color: info.valueColor ?? (info.warning ? palette.lose : palette.ink),
+    color: info.danger || info.warning ? palette.lose : palette.ink,
   }).setOrigin(1, 0);
   const height = Math.max(STAT_ROW_HEIGHT, value.height + 4);
   const row = scene.add.container(0, y, [
     title.setY((height - title.height) / 2),
     value.setY((height - value.height) / 2),
-    statInfoButton(scene, width - INFO_ICON_BUTTON_SIZE / 2, height / 2, info),
+    statInfoButton(scene, width - INFO_ICON_BUTTON_SIZE / 2, height / 2, info, palette.iconTone),
   ]);
   return { row, height };
 }

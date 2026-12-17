@@ -4,23 +4,25 @@
 // (render3d/preview.ts) в текстуру Phaser. Подписи и кольцо починки поверх — графикой Phaser.
 import Phaser from 'phaser';
 import {
-  BufferGeometry, CylinderGeometry, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, HemisphereLight, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  Box3, BufferGeometry, CylinderGeometry, DirectionalLight, DoubleSide, Float32BufferAttribute, Group, LineBasicMaterial, LineSegments, Mesh,
   MeshBasicMaterial, MeshStandardMaterial, OrthographicCamera, PlaneGeometry, Raycaster, Scene, ShadowMaterial, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import type { BlockShape, CharacterBlueprintSlot, ItemModel, Vec3 } from '../data/types';
+import type { BattleGraphics } from '../game/battleGraphics';
 import { EFFECT_TINT, idleItemPose, itemTransform } from '../render/anim';
-import { PITCH_DEG, eulerMatrix, quatMatrix, shade, type Mat3 } from '../render/iso';
+import { shade } from '../render/iso';
 import { isWeaponSteel } from '../render/weaponElements';
 import { BLOCK_EDGES, blockEdges, blockGeometry, blockMapsLoaded, blockMaterial, unityColor } from '../render3d/blocks';
 import { Fx } from '../render3d/fx';
-import { renderPreview } from '../render3d/preview';
+import { lightPreview, previewCamera, renderPreview, setBlockMatrix, setFromMat3 } from '../render3d/preview';
 import { WeaponFx } from '../render3d/weaponFx';
-import { applyWarmTavernLighting, woodSurfaceTexture } from '../render3d/warmLighting';
+import { woodSurfaceTexture } from '../render3d/warmLighting';
 import { WOOD_TEX } from './woodTextures';
 import { setDragging } from './dragGuard';
+import { attachPedestalShadow } from './PedestalShadow';
 import { text } from './text';
 import { COLOR, usesWoodTheme } from './theme';
 import {
@@ -29,29 +31,17 @@ import {
 
 /** Запас вокруг рамки, px: тень, треугольник «перёд» и кольцо починки не обрезаются. */
 const MARGIN = 28;
-/** Сила отражений окружения на блоках превью. */
-const ENV_INTENSITY = 0.35;
 /** Прозрачность тени на полу. */
 const SHADOW_OPACITY = 0.22;
 const DEG = Math.PI / 180;
 /** Кадр рисуется крупнее и уменьшается при выводе — ровнее края, чётче на больших экранах. */
-const RES = 2;
-
-// базис камеры изометрии (render/iso.ts) в координатах three.js: Z у Unity зеркальный
-const YAW = 45 * DEG, P = PITCH_DEG * DEG;
-const CAM_UP = new Vector3(Math.sin(YAW) * Math.sin(P), Math.cos(P), -Math.cos(YAW) * Math.sin(P));
-const CAM_FORWARD = new Vector3(Math.sin(YAW) * Math.cos(P), -Math.sin(P), -Math.cos(YAW) * Math.cos(P));
-/** Свет изометрии (render/iso.ts → LIGHT), в three.js. */
-const LIGHT_DIR = new Vector3(-0.35, 1, 0.55).normalize();
+const MAX_RES = 2;
 
 const FAT_EDGES: Record<'cube' | 'wedge', LineSegmentsGeometry> = {
   cube: new LineSegmentsGeometry().fromEdgesGeometry(BLOCK_EDGES.cube),
   wedge: new LineSegmentsGeometry().fromEdgesGeometry(BLOCK_EDGES.wedge),
 };
 const fatEdges = (shape: BlockShape) => (shape === 'cube' ? FAT_EDGES.cube : FAT_EDGES.wedge);
-
-const setFromMat3 = (out: Matrix4, m: Mat3, t: Vec3) =>
-  out.set(m[0][0], m[0][1], m[0][2], t[0], m[1][0], m[1][1], m[1][2], t[1], m[2][0], m[2][1], m[2][2], t[2], 0, 0, 0, 1);
 
 interface BlockObj {
   mesh: Mesh<BufferGeometry, MeshStandardMaterial>;
@@ -68,6 +58,7 @@ interface ItemRig {
   index: number;
   slot: CharacterBlueprintSlot;
   scale: number;
+  pivot?: Vec3;
   group: Group;
   meshes: Mesh<BufferGeometry, MeshStandardMaterial>[];
   glowing: MeshStandardMaterial[];
@@ -98,6 +89,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
   private readonly markers: Phaser.GameObjects.Container;
   private readonly rw: number;
   private readonly rh: number;
+  private readonly pixelRatio: number;
   private readonly px: number;
   private readonly pivot: [number, number, number];
   private yaw: number;
@@ -112,8 +104,9 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
   private maps = -1;
   private readonly raycaster = new Raycaster();
 
-  constructor(scene: Phaser.Scene, x: number, y: number, private opts: VoxelViewOpts) {
+  constructor(scene: Phaser.Scene, x: number, y: number, private opts: VoxelViewOpts, private readonly graphics: Readonly<BattleGraphics>) {
     super(scene, x, y);
+    this.pixelRatio = MAX_RES * graphics.resolution / 100;
     this.t0 = scene.time.now;
     this.yaw = opts.yaw ?? 0;
     const fit = fitModel(opts);
@@ -124,16 +117,12 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
       this.thinFaint.opacity = opts.faintOutline.opacity;
     }
     const disk = opts.pedestal ? pedestalExtent(opts.blocks, fit) : undefined;
-    this.rw = Math.ceil(2 * (Math.max(opts.width / 2, disk?.halfWidth ?? 0) + MARGIN));
-    this.rh = Math.ceil(2 * (Math.max(opts.height / 2, disk?.bottom ?? 0, -(disk?.top ?? 0)) + MARGIN));
+    const gear = fit.gearExtent;
+    this.rw = 2 * Math.ceil(Math.max(opts.width / 2, disk?.halfWidth ?? 0, gear?.halfWidth ?? 0) + MARGIN);
+    this.rh = 2 * Math.ceil(Math.max(opts.height / 2, disk?.bottom ?? 0, -(disk?.top ?? 0), gear?.bottom ?? 0, -(gear?.top ?? 0)) + MARGIN);
 
     // камера: та же проекция, что у изометрии; центр вращения модели — в точке, сдвинутой на offsetY от центра рамки
-    const k = this.px;
-    this.camera = new OrthographicCamera(-this.rw / 2 / k, this.rw / 2 / k, (this.rh / 2 + fit.offsetY) / k, (-this.rh / 2 + fit.offsetY) / k, 0.1, 400);
-    this.camera.position.copy(CAM_FORWARD).multiplyScalar(-150);
-    this.camera.up.copy(CAM_UP);
-    this.camera.lookAt(0, 0, 0);
-    this.camera.updateMatrixWorld(true);
+    this.camera = previewCamera(this.rw, this.rh, this.px, fit.offsetY);
 
     // модель: зеркало Z (координаты Unity) → поворот → сдвиг центра вращения в начало координат
     const mirror = new Group();
@@ -142,20 +131,14 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     this.yawGroup.add(this.model);
     mirror.add(this.yawGroup);
     this.three.add(mirror);
-    const warm = usesWoodTheme(scene);
-    this.three.environmentIntensity = warm ? ENV_INTENSITY * 0.75 : ENV_INTENSITY;
-
     // свет: небо + солнце с тенью на прозрачный пол
-    if (!warm) this.three.add(new HemisphereLight(0xf2f0ff, 0x5a4c3c, 1.6));
-    this.sun = warm ? applyWarmTavernLighting(this.three) : new DirectionalLight(0xfff4e2, 2.2);
+    this.sun = lightPreview(this.three, usesWoodTheme(scene));
     const span = Math.max(...opts.blocks.map((b) => Math.max(Math.abs(b.pos[0] - this.pivot[0]), Math.abs(b.pos[2] - this.pivot[2])))) + 6;
-    this.sun.position.copy(LIGHT_DIR).multiplyScalar(40);
-    this.sun.castShadow = true;
+    this.sun.castShadow = graphics.shadows;
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.02;
     Object.assign(this.sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span, near: 1, far: 100 });
-    this.three.add(this.sun, this.sun.target);
     if (opts.pedestal) {
       this.addPedestal(scene);
     } else {
@@ -172,7 +155,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     opts.blocks.forEach((b, i) => {
       const mesh = new Mesh(blockGeometry(b.shape), blockMaterial(b.shape, NEUTRAL_BLOCK, b.opacity ?? 1, opts.pattern));
       mesh.matrixAutoUpdate = false;
-      setFromMat3(mesh.matrix, (b.quat ? quatMatrix(b.quat) : eulerMatrix(b.rot)).map((row) => row.map((v) => v * (b.scale ?? 1))) as Mat3, b.pos);
+      setBlockMatrix(mesh.matrix, b);
       mesh.receiveShadow = true;
       mesh.userData.index = i;
       const thin = new LineSegments(blockEdges(b.shape), this.thinSolid);
@@ -194,11 +177,12 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     if (opts.showFront) this.buildFront();
 
     // картинка Phaser и графика поверх
-    this.tex = scene.textures.createCanvas(this.key, this.rw * RES, this.rh * RES)!;
-    const image = scene.add.image(0, 0, this.key).setScale(1 / RES);
+    this.tex = scene.textures.createCanvas(this.key, this.rw * this.pixelRatio, this.rh * this.pixelRatio)!;
+    const image = scene.add.image(0, 0, this.key).setScale(1 / this.pixelRatio);
     this.overlay = scene.add.graphics();
     this.markers = scene.add.container(0, 0);
     this.add([image, this.overlay, this.markers]);
+    if (disk) attachPedestalShadow(this, disk);
     this.setSize(opts.width, opts.height);
     this.applyYaw();
 
@@ -242,7 +226,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
 
   private lineMat(o: { width?: number; depthTest?: boolean }): LineMaterial {
     // DoubleSide: модель под зеркалом Z (отрицательный определитель) — иначе полоски линий отсекаются как задние грани
-    const m = new LineMaterial({ side: DoubleSide, color: 0xffffff, linewidth: (o.width ?? 2) * RES, transparent: true, depthWrite: false, depthTest: o.depthTest ?? true, dashSize: 0.16, gapSize: 0.1 });
+    const m = new LineMaterial({ side: DoubleSide, color: 0xffffff, linewidth: (o.width ?? 2) * this.pixelRatio, transparent: true, depthWrite: false, depthTest: o.depthTest ?? true, dashSize: 0.16, gapSize: 0.1 });
     this.lineMats.push(m);
     return m;
   }
@@ -263,11 +247,14 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
       const meshes = model.blocks.map((b) => {
         const color = b.color ? hexToNum(b.color) : NEUTRAL_BLOCK;
         const mesh = new Mesh(blockGeometry(b.shape), blockMaterial(b.shape, color, b.opacity ?? 1));
-        const r = (b.quat ? quatMatrix(b.quat) : eulerMatrix(b.rot)).map((row) => row.map((v) => v * (b.scale ?? 1))) as Mat3;
         mesh.matrixAutoUpdate = false;
-        setFromMat3(mesh.matrix, r, b.pos);
+        setBlockMatrix(mesh.matrix, b);
         mesh.castShadow = (b.opacity ?? 1) >= 1;
         mesh.receiveShadow = true;
+        if (b.cubeMaterial === 'magic') {
+          mesh.material.emissive.set(0x4868ff);
+          mesh.material.emissiveIntensity = 0.45;
+        }
         if (element && isWeaponSteel(b)) {
           mesh.material.emissive.set(EFFECT_TINT[element]);
           mesh.material.emissiveIntensity = 0.5;
@@ -277,6 +264,11 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
         return mesh;
       });
       const rig: ItemRig = { index: k, slot: sl, scale: model.scale, group, meshes, glowing };
+      if (sl.type === 'Artifact' && meshes.length) {
+        const bounds = new Box3().setFromObject(group, true);
+        const center = bounds.getCenter(new Vector3());
+        rig.pivot = [center.x, bounds.min.y, center.z];
+      }
       if (effects?.some((effect) => effect !== 'shield') && model.blocks.some(isWeaponSteel)) {
         const { floor, radius } = pedestalShape(this.opts.blocks, this.pivot);
         this.effects ??= new Fx(this.three, floor - this.pivot[1], this.opts.pedestal ? radius * 0.98 : undefined);
@@ -301,7 +293,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     const { slot, index, scale, group } = rig;
     const elapsed = this.opts.idle ? this.scene.time.now - this.t0 : undefined;
     const pose = idleItemPose(slot.type === 'Artifact', index, elapsed);
-    const { m, t } = itemTransform(slot.pos, slot.isLeftHand, pose, { slot: slot.scale, model: scale });
+    const { m, t } = itemTransform(slot.pos, slot.isLeftHand, pose, { slot: slot.scale, model: scale }, { pivot: rig.pivot });
     setFromMat3(group.matrix, m, t);
     group.matrixWorldNeedsUpdate = true;
   }
@@ -358,7 +350,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     const zone = scene.add.zone(0, 0, this.opts.width, this.opts.height).setInteractive();
     this.add(zone);
     zone.on('pointermove', (p: Phaser.Input.Pointer) => {
-      if (!this.drag?.active) this.hover(this.blockAt(p));
+      if (!this.drag?.active) this.hover(this.blockAt(scene.cameras.main.getWorldPoint(p.x, p.y)));
     });
     zone.on('pointerout', () => this.hover(null));
     zone.on('pointerdown', (p: Phaser.Input.Pointer) => {
@@ -366,7 +358,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     });
     zone.on('pointerup', (p: Phaser.Input.Pointer) => {
       if (this.drag?.active) return; // был жест поворота — не клик
-      const i = this.blockAt(p);
+      const i = this.blockAt(scene.cameras.main.getWorldPoint(p.x, p.y));
       if (i !== null) this.emit('blockclick', i);
     });
     // жест поворота: тянем по горизонтали; отслеживаем и за пределами зоны
@@ -484,6 +476,18 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     return this.redraw();
   }
 
+  setBlockScale(index: number, scale: number) {
+    const b = this.opts.blocks[index];
+    const { mesh, thin, fat, mark, markBack } = this.blocks[index];
+    setBlockMatrix(mesh.matrix, b, scale);
+    mesh.matrixWorldNeedsUpdate = true;
+    for (const line of [thin, fat, mark, markBack]) {
+      line.matrix.copy(mesh.matrix);
+      line.matrixWorldNeedsUpdate = true;
+    }
+    return this.redraw();
+  }
+
   setLookOf(fn: VoxelViewOpts['lookOf']) {
     this.opts.lookOf = fn;
     return this.redraw();
@@ -551,8 +555,8 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     // пульс пустых мест и починки — как у 2D (0.22 ↔ 0.6, 650 мс в одну сторону)
     this.pulse = 0.41 + 0.19 * Math.sin((this.scene.time.now / 650) * Math.PI);
     this.sync(focus?.index ?? null);
-    for (const m of this.lineMats) m.resolution.set(this.rw * RES, this.rh * RES);
-    renderPreview(this.three, this.camera, this.rw * RES, this.rh * RES, this.tex.context);
+    for (const m of this.lineMats) m.resolution.set(this.tex.width, this.tex.height);
+    renderPreview(this.three, this.camera, this.tex.width, this.tex.height, this.tex.context, this.graphics.antialias);
     this.tex.refresh();
     this.drawOverlay(focus);
     this.drawSlots();
@@ -572,13 +576,13 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
       let thin: LineBasicMaterial | null = this.thinSolid;
       let fatOn = false;
       if (mode === 'broken') {
-        // разбитый куб: цвет статы, полупрозрачный, с заметным контуром
+        // разбитый куб: цвет характеристики, полупрозрачный, с заметным контуром
         opacity = 0.22;
         thin = null;
         fatOn = true;
         fat.color.set(shade(base, 0.55));
         fat.opacity = 0.7;
-        fat.linewidth = 1.5 * RES;
+        fat.linewidth = 1.5 * this.pixelRatio;
         fat.dashed = false;
       } else if (mode === 'ghost') {
         // пустое место: заливка цветом подсветки + пунктирный контур
@@ -589,7 +593,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
         fatOn = true;
         fat.color.set(shade(ghost, 0.62));
         fat.opacity = 0.95;
-        fat.linewidth = 2 * RES;
+        fat.linewidth = 2 * this.pixelRatio;
         fat.dashed = true;
         hasGhost = true;
       } else if (mode === 'faint') {
@@ -601,6 +605,10 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
       const visible = mode !== 'hidden';
       o.mesh.visible = visible;
       m.color.set(color);
+      if (b.cubeMaterial === 'magic') {
+        m.emissive.set(0x4868ff);
+        m.emissiveIntensity = mode === 'solid' ? 0.45 : 0;
+      }
       const transparent = opacity < 1;
       if (m.transparent !== transparent) {
         m.transparent = transparent;
@@ -615,7 +623,7 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
       o.fat.visible = visible && fatOn;
       o.fat.renderOrder = 2;
 
-      // обводка поверх: наведение, куб починки, раскопка / подсвеченная стата
+      // обводка поверх: наведение, куб починки, раскопка / подсвеченная характеристика
       const outline = this.hovered === i ? COLOR.highlight : focus === i ? COLOR.highlight : this.opts.outlineOf?.(i);
       const markOn = visible && outline !== undefined;
       o.mark.visible = o.markBack.visible = markOn;

@@ -10,7 +10,31 @@ const WOOD_BUTTON_EDGES = [42, 42, 37, 44] as const;
 const CARVED_BUTTON_EDGES = [62, 62, 40, 44] as const;
 const WIDE_CARVED_BUTTON_EDGES = [82, 82, 38, 44] as const;
 const LABEL_Y = -2;
+const EDGE_SHINE_KEY = 'button-edge-shine';
+const EDGE_SHINE_INSET = 8;
+const EDGE_SHINE_OVERSHOOT = 5;
 type ButtonIcon = Phaser.GameObjects.GameObject & Phaser.GameObjects.Components.Transform;
+
+function buttonEdgeShine(scene: Phaser.Scene, width: number, height: number) {
+  if (!scene.textures.exists(EDGE_SHINE_KEY)) {
+    const texture = scene.textures.createCanvas(EDGE_SHINE_KEY, 96, 12)!;
+    const ctx = texture.getContext();
+    ctx.translate(48, 6);
+    ctx.scale(48, 6);
+    const shine = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    shine.addColorStop(0, 'rgba(255, 249, 203, 0.98)');
+    shine.addColorStop(0.38, 'rgba(255, 227, 144, 0.77)');
+    shine.addColorStop(0.72, 'rgba(255, 185, 71, 0.32)');
+    shine.addColorStop(1, 'rgba(255, 185, 71, 0)');
+    ctx.fillStyle = shine;
+    ctx.fillRect(-1, -1, 2, 2);
+    texture.refresh();
+  }
+  const gleamWidth = width * 0.34;
+  const top = scene.add.image(0, -height * 0.33, EDGE_SHINE_KEY).setDisplaySize(gleamWidth, 8);
+  const bottom = scene.add.image(0, height * 0.33, EDGE_SHINE_KEY).setDisplaySize(gleamWidth, 7).setAlpha(0.76);
+  return scene.add.container(0, 0, [top, bottom]).setSize(gleamWidth, height);
+}
 
 export interface ButtonOpts {
   /** brown — главное действие, beige — второстепенное. */
@@ -19,6 +43,8 @@ export interface ButtonOpts {
   height?: number;
   size?: number;
   hoverScale?: number;
+  /** Блик вдоль граней виден, пока кнопка доступна. */
+  edgeShine?: boolean;
   /** Иконка рисуется вокруг (0, 0), центра фона кнопки. */
   icon?: ButtonIcon;
   onClick?: () => void;
@@ -28,6 +54,8 @@ export interface ButtonOpts {
 export class Button extends Phaser.GameObjects.Container {
   private readonly normal: Phaser.GameObjects.NineSlice;
   private readonly pressed: Phaser.GameObjects.NineSlice;
+  private readonly edgeShine?: Phaser.GameObjects.Container;
+  private edgeShineTween?: Phaser.Tweens.Tween;
   private readonly label: Phaser.GameObjects.Text;
   private readonly labelSize: number;
   private readonly wood: boolean;
@@ -62,7 +90,13 @@ export class Button extends Phaser.GameObjects.Container {
     }).setOrigin(0.5);
     if (this.wood) this.label.setFontFamily(FONT.body);
     this.hit = scene.add.zone(0, 0, w, h).setInteractive({ useHandCursor: true });
-    this.add([this.normal, this.pressed, this.label]);
+    this.add([this.normal, this.pressed]);
+    if (opts.edgeShine) {
+      this.edgeShine = buttonEdgeShine(scene, w, h);
+      this.add(this.edgeShine);
+      this.once(Phaser.GameObjects.Events.DESTROY, () => this.edgeShineTween?.remove());
+    }
+    this.add(this.label);
     if (this.icon) this.add(this.icon.setPosition(this.normal.x, this.normal.y));
     this.add(this.hit);
     this.setSize(w, h);
@@ -82,6 +116,7 @@ export class Button extends Phaser.GameObjects.Container {
       this.onClick?.();
     });
     scene.add.existing(this);
+    this.updateEdgeShine();
   }
 
   setCaption(caption: string) {
@@ -119,12 +154,44 @@ export class Button extends Phaser.GameObjects.Container {
     this.enabled = enabled;
     this.setAlpha(enabled ? 1 : 0.45);
     if (this.hit.input) this.hit.input.cursor = enabled ? 'pointer' : 'default';
+    this.updateEdgeShine();
     return this;
+  }
+
+  private updateEdgeShine() {
+    const shine = this.edgeShine;
+    if (!shine) return;
+    shine.setVisible(this.enabled && !this.pressed.visible);
+    if (!this.enabled) {
+      this.edgeShineTween?.remove();
+      this.edgeShineTween = undefined;
+    } else if (!this.edgeShineTween) {
+      const end = (this.width + shine.width) / 2 + EDGE_SHINE_OVERSHOOT;
+      shine.setX(-end);
+      this.clipEdgeShine(shine);
+      this.edgeShineTween = this.scene.tweens.add({
+        targets: shine, x: end, duration: 1450, ease: 'Sine.easeInOut', yoyo: true, repeat: -1,
+        onUpdate: () => this.clipEdgeShine(shine),
+      });
+    }
+  }
+
+  private clipEdgeShine(shine: Phaser.GameObjects.Container) {
+    const railEnd = this.width / 2 - EDGE_SHINE_INSET;
+    const beamStart = shine.x - shine.width / 2;
+    // Обрезаем оба блика в координатах исходной текстуры.
+    for (const beam of shine.list as Phaser.GameObjects.Image[]) {
+      const left = Math.max(0, (-railEnd - beamStart) / beam.scaleX);
+      const right = Math.min(beam.width, (railEnd - beamStart) / beam.scaleX);
+      beam.setVisible(right > left);
+      if (beam.visible) beam.setCrop(left, 0, right - left, beam.height);
+    }
   }
 
   private press(on: boolean) {
     this.normal.setVisible(!on);
     this.pressed.setVisible(on);
+    this.edgeShine?.setVisible(!on && this.enabled);
     this.label.setY(on ? 0 : LABEL_Y);
     if (this.icon) {
       const background = on ? this.pressed : this.normal;

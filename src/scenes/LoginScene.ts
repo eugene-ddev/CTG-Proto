@@ -4,10 +4,11 @@ import { NetError, SERVER_ADDRESS, net, type PlayerView } from '../net/client';
 import { Button } from '../ui/Button';
 import type { Card } from '../ui/Panel';
 import { loginForm } from '../ui/LoginForm';
+import { welcomeDialog } from '../ui/FirstEntryDialogs';
 import { text } from '../ui/text';
-import { COLOR, GAME_TITLE, GAME_W } from '../ui/theme';
+import { GAME_TITLE, GAME_W, SCREEN_CONTENT_BOTTOM } from '../ui/theme';
 import { BaseScene } from './BaseScene';
-import { SCENE, type CraftSceneData } from './keys';
+import { SCENE } from './keys';
 
 const NAME_MIN = 3;
 const NAME_MAX = 16;
@@ -31,8 +32,8 @@ export class LoginScene extends BaseScene {
     this.busy = false;
     this.form = undefined;
     this.setupScreen({ title: GAME_TITLE, kicker: `ВЕРСИЯ ${__APP_VERSION__}`, back: null });
-    this.status = text(this, GAME_W / 2, 560, '', { size: 15, color: COLOR.light, wrap: 760, align: 'center' }).setOrigin(0.5, 0);
-    text(this, GAME_W / 2, 690, `сервер ${SERVER_ADDRESS}${net.profile ? ` · профиль ${net.profile}` : ''}`, { kind: 'mono', size: 12, color: COLOR.lightQuiet }).setOrigin(0.5, 0);
+    this.status = text(this, GAME_W / 2, 560, '', { size: 15, color: this.arenaForeground.text, wrap: 760, align: 'center' }).setOrigin(0.5, 0);
+    text(this, GAME_W / 2, SCREEN_CONTENT_BOTTOM, `сервер ${SERVER_ADDRESS}${net.profile ? ` · профиль ${net.profile}` : ''}`, { kind: 'mono', size: 12, color: this.arenaForeground.quiet }).setOrigin(0.5, 1);
     if (net.hasSavedLogin) void this.enter();
     else this.showForm();
   }
@@ -48,7 +49,8 @@ export class LoginScene extends BaseScene {
   }
 
   private say(message: string, error = false) {
-    this.status.setText(message).setColor(error ? '#ff8a7a' : COLOR.light);
+    const foreground = this.arenaForeground;
+    this.status.setText(message).setColor(error ? foreground.error : foreground.text);
   }
 
   /** Вход и загрузка состояния; ошибка — текст под формой и повтор. */
@@ -68,8 +70,20 @@ export class LoginScene extends BaseScene {
       if (net.hasSavedLogin && !this.form) new Button(this, GAME_W / 2, 420, 'Повторить', { width: 260, height: 52, size: 22, onClick: () => this.scene.restart() });
       return;
     }
+    if (!this.scene.isActive()) return;
     store.hydrate(view, remote);
-    if (name !== undefined) this.go(SCENE.craft, { blueprintId: 'bp-waran' } satisfies CraftSceneData);
-    else this.go(SCENE.menu);
+    if (store.state.firstEntry === 'welcome') {
+      this.form?.destroy();
+      this.form = undefined;
+      this.say('');
+      welcomeDialog(this, async () => {
+        await store.request('acknowledgeWelcome');
+        if (store.state.firstEntry === 'welcome') return false;
+        if (this.scene.isActive()) this.go(SCENE.menu);
+        return true;
+      });
+      return;
+    }
+    this.go(SCENE.menu);
   }
 }

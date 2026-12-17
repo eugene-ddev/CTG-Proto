@@ -1,11 +1,15 @@
 {
   "name": "ctg-prototype",
   "private": true,
-  "version": "0.1.208",
+  "version": "0.1.299",
   "type": "module",
   "scripts": {
+    "sync:tips": "node tools/sync-battle-tips.mjs",
+    "predev": "npm run sync:tips",
     "dev": "vite",
+    "prebuild": "npm run sync:tips",
     "build": "tsc --noEmit && vite build",
+    "prebuild:single": "npm run sync:tips",
     "build:single": "tsc --noEmit && vite build --mode single",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

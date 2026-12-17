@@ -10,6 +10,7 @@ import { store } from '../game/store';
 import { text } from '../ui/text';
 import { COLOR, GAME_W, GAME_H } from '../ui/theme';
 import { SCENE } from './keys';
+import { anchorToEdge, centerViewport } from '../ui/viewport';
 
 const W = 360;
 const H = 350;
@@ -34,12 +35,14 @@ export class DebugScene extends Phaser.Scene {
   }
 
   create() {
+    centerViewport(this);
     this.panel = undefined;
     this.input.keyboard?.on('keydown-BACKTICK', (event: KeyboardEvent) => {
       if (!event.repeat) this.toggle();
     });
 
-    const sync = text(this, GAME_W - 12, GAME_H - 8, '', { kind: 'mono', size: 11, color: COLOR.lightQuiet }).setOrigin(1, 1);
+    const sync = text(this, GAME_W - 12, 8, '', { kind: 'mono', size: 11, color: COLOR.lightQuiet }).setOrigin(1, 0).setStroke('#251509', 2);
+    anchorToEdge(sync, 'right', 12);
     const showSync = () => {
       const status = store.syncStatus;
       sync.setText(status === 'saving' ? 'сохранение…' : status === 'error' ? 'нет связи с сервером — повтор…' : '');
@@ -48,6 +51,7 @@ export class DebugScene extends Phaser.Scene {
     };
     const unsubSync = store.onSyncStatus(showSync);
     const unsub = store.subscribe((state) => {
+      if (state.onboarding?.session && this.panel?.visible) this.setOpen(false);
       if (this.panel?.visible) this.render(state);
     });
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, unsub);
@@ -56,7 +60,7 @@ export class DebugScene extends Phaser.Scene {
   }
 
   toggle() {
-    if (net.devTools.debug !== true) return;
+    if (net.devTools.debug !== true || store.state.onboarding?.session) return;
     this.panel ??= this.createPanel();
     this.setOpen(!this.panel.visible);
   }

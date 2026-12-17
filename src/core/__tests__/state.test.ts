@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addCubes, addItem, createInitialState, moveInventory, removeItem, sortInventory, spendCubes, totalItemCount, type PlayerState } from '../state';
+import { addCubes, addItem, createInitialState, moveInventory, removeItem, sortInventory, payCubes, totalItemCount, type PlayerState } from '../state';
 import { SAVE_KEY, clearSave, loadState, saveState, type KeyValueStorage } from '../save';
 import { cubeCount } from '../state';
 
@@ -21,16 +21,17 @@ describe('начальное состояние', () => {
     expect(cubeCount(s)).toBe(300);
     expect(s.unlockedBlueprints).toEqual(['bp-a', 'bp-b']);
     expect(pots(s).map((e) => e.count)).toEqual([5, 2]);
-    expect(s.inventory.filter((e) => e.itemId === 'cube').map((e) => e.count)).toEqual([300]); // кубы — стопки по 500
-    expect(new Set(s.inventory.map((e) => e.uid)).size).toBe(3);
+    expect(s.inventory.find((e) => e.itemId === 'cube-steel')?.count).toBe(39);
+    expect(new Set(s.inventory.map((e) => e.uid)).size).toBe(s.inventory.length);
   });
 });
 
 describe('кубы', () => {
   it('не уходят в минус и не тратятся сверх запаса', () => {
-    expect(cubeCount(addCubes(fresh(), -1000))).toBe(0);
-    expect(spendCubes(fresh(), 301)).toBeNull();
-    expect(cubeCount(spendCubes(fresh(), 38)!)).toBe(262);
+    const s = fresh();
+    expect(payCubes(s, { Armor: 1, steel: 40 })).toBeNull();
+    expect(cubeCount(s)).toBe(300);
+    expect(cubeCount(payCubes(s, { Armor: 1, steel: 37 })!)).toBe(262);
   });
 });
 

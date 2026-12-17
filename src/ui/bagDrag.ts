@@ -27,7 +27,7 @@ export function enableSlotDrag(
 ) {
   const same = targets === slots;
   scene.input.dragDistanceThreshold = Math.max(scene.input.dragDistanceThreshold, 6);
-  const under = (p: Phaser.Input.Pointer) => targets.findIndex((s) => s.active && s.hit.getBounds().contains(p.x, p.y));
+  const under = ({ x, y }: Phaser.Math.Vector2) => targets.findIndex((s) => s.active && s.hit.getBounds().contains(x, y));
 
   slots.forEach((slot, from) => {
     let ghost: Phaser.GameObjects.Container | null = null;
@@ -58,12 +58,13 @@ export function enableSlotDrag(
     });
     slot.hit.on('drag', (p: Phaser.Input.Pointer) => {
       if (!ghost) return;
-      ghost.setPosition(p.x, p.y);
-      mark(under(p));
+      const world = scene.cameras.main.getWorldPoint(p.x, p.y);
+      ghost.setPosition(world.x, world.y);
+      mark(under(world));
     });
     slot.hit.on('dragend', (p: Phaser.Input.Pointer) => {
       if (!ghost) return;
-      const to = under(p);
+      const to = under(scene.cameras.main.getWorldPoint(p.x, p.y));
       cleanup();
       if (valid(to)) onDrop(from, to);
     });

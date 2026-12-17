@@ -46,15 +46,14 @@ describe('пресет снаряжения', () => {
     const r = applyPreset(st, uid)!;
     const c = r.state.characters[0];
     expect(c.equipment[0]?.itemId).toBe('rustySword');
-    expect(c.rucksackLevel).toBe(1);
+    expect(c.rucksack?.itemId).toBe('pouch');
     expect(c.bag[0]).toMatchObject({ itemId: 'rustyAxe', count: 1 });
     expect(cubeCount(r.state)).toBe(cubeCount(st));
-    expect(r.report.built).toEqual([]);
     expect(r.report.missing).toEqual([]);
     expect(matchesPreset(c)).toBe(true);
   });
 
-  it('чего нет — собирается, если чертёж уже собирали вручную; иначе — в отчёт и без него', () => {
+  it('показывает недостающие предметы даже для уже собранного чертежа', () => {
     const { s, uid } = withPreset();
     // меч и топор пропали; меч собирали вручную, топор — нет
     let st = strip(s);
@@ -62,10 +61,12 @@ describe('пресет снаряжения', () => {
     const before = cubeCount(st);
     const r = applyPreset(st, uid)!;
     const c = r.state.characters[0];
-    expect(c.equipment[0]?.itemId).toBe('rustySword');
-    expect(r.report.built).toEqual([expect.objectContaining({ itemId: 'rustySword', count: 1 })]);
-    expect(cubeCount(r.state)).toBeLessThan(before);
-    expect(r.report.missing).toEqual([{ itemId: 'rustyAxe', count: 1, reason: 'notLearned' }]);
+    expect(c.equipment[0]).toBeNull();
+    expect(cubeCount(r.state)).toBe(before);
+    expect(r.report.missing).toEqual([
+      { itemId: 'rustySword', count: 1, reason: 'unavailable' },
+      { itemId: 'rustyAxe', count: 1, reason: 'unavailable' },
+    ]);
     expect(c.bag[0]).toBeNull();
     expect(itemCount(r.state, 'rustyAxe')).toBe(0);
   });

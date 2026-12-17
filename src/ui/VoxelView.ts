@@ -4,7 +4,7 @@ import { randomSeed } from '../core/rng';
 import type { ArtifactEffect, BlockGeometry, CharacterBlueprintSlot, EffectId, ItemModel } from '../data/types';
 import { PITCH_DEG, bounds, mul, prepareModel, projectModel, projectPoint, projectedExtent, shade, type Face, type PlacedBlock, type ProjectOpts } from '../render/iso';
 import {
-  ARTIFACT_BLOCK_GLOW, ARTIFACT_GLOW, ATTACK_HIT, ATTACK_KEYS, EFFECT_TINT, EVADE_KEYS, IDLE_PERIOD_MS, LUNGE_KEYS, REFLECTION_SWEEP_MS, SLOT_SCALE, battleArtifactScale, idleItemPose, placeItem, sampleOffset, samplePose, type ArtifactBlockGlow, type AttackStyle,
+  ARTIFACT_BLOCK_GLOW, ARTIFACT_GLOW, ARTIFACT_RETURN_MS, ATTACK_HIT, ATTACK_KEYS, EFFECT_TINT, EVADE_KEYS, IDLE_PERIOD_MS, LUNGE_KEYS, REFLECTION_SWEEP_MS, SLOT_SCALE, artifactMount, idleItemPose, placeItem, sampleArtifactMotion, sampleOffset, samplePose, type ActiveArtifact, type ArtifactBlockGlow, type AttackStyle,
 } from '../render/anim';
 import { WEAPON_POISON_DRIP_MS, isWeaponSteel, weaponElements, type WeaponElementMount } from '../render/weaponElements';
 import { CONTOUR_STEPS, FIRE_CONTOUR_STEPS, elementOutline, statusElementBands, weaponElementBands, type ElementBand, type StatusBand } from '../render/elementalContours';
@@ -12,8 +12,9 @@ import type { Vec3 } from '../data/types';
 import { COLOR } from './theme';
 import { text } from './text';
 import { PoisonDrips2D, drawElementContour, drawIceCrystals } from './ElementalFx2D';
+import { attachPedestalShadow } from './PedestalShadow';
 
-/** Цвет блока без стат и без цвета из чертежа (неокрашенная модель). */
+/** Цвет блока без характеристик и без цвета из чертежа (неокрашенная модель). */
 export const NEUTRAL_BLOCK = 0xc2b8a3;
 /** Силуэт непоставленного блока при крафте. */
 export const GHOST_BLOCK = 0x7d7262;
@@ -46,6 +47,8 @@ export interface VoxelViewOpts {
   slotMarkers?: boolean;
   /** Модели предметов по слотам (null — пусто). Если задано, модель вписывается в рамку с запасом под оружие. */
   equipped?: Array<ItemModel | null>;
+  /** Эталонное снаряжение для масштаба превью с подставкой. В кадре рисуется equipped. */
+  fitEquipment?: Array<ItemModel | null>;
   slotEffects?: Array<readonly EffectId[] | undefined>;
   /** Покачивание предметов (Idle из клиента) — только в бою; на превью предметы неподвижны. */
   idle?: boolean;
@@ -84,8 +87,9 @@ export function pedestalExtent(blocks: BlockGeometry[], fit: ReturnType<typeof f
   const { floor, radius, height } = pedestalShape(blocks, fit.pivot);
   const pitch = PITCH_DEG * Math.PI / 180;
   const cy = (fit.pivot[1] - floor) * Math.cos(pitch) * fit.px + fit.offsetY;
-  const depth = radius * Math.sin(pitch) * fit.px;
-  return { halfWidth: radius * fit.px, top: cy - depth, bottom: cy + depth + height * Math.cos(pitch) * fit.px };
+  const halfDepth = radius * Math.sin(pitch) * fit.px;
+  const baseY = cy + height * Math.cos(pitch) * fit.px;
+  return { halfWidth: radius * fit.px, halfDepth, baseY, top: cy - halfDepth, bottom: baseY + halfDepth };
 }
 /** Пунктирный замкнутый контур (в Phaser Graphics нет пунктира). Фаза сквозная по периметру. */
 function dashedPolygon(g: Phaser.GameObjects.Graphics, pts: Phaser.Math.Vector2[], dash: number, gap: number) {
@@ -115,17 +119,37 @@ function restItems(eq: Array<ItemModel | null>, slots: CharacterBlueprintSlot[],
     if (!model || !sl) return [];
     return phases.flatMap((time) => {
       const pose = idleItemPose(sl.type === 'Artifact', 0, time);
-      return placeItem(model.blocks, sl.pos, sl.isLeftHand, pose, { slot: sl.scale, model: model.scale });
+      const pivot = sl.type === 'Artifact' ? artifactMount(model.blocks)?.pivot : undefined;
+      return placeItem(model.blocks, sl.pos, sl.isLeftHand, pose, { slot: sl.scale, model: model.scale }, { pivot });
     });
   });
 }
 
+function fullTurnExtent(blocks: ReturnType<typeof prepareModel>, pivot: Vec3) {
+  const pitch = PITCH_DEG * Math.PI / 180;
+  const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
+  let halfWidth = 0, top = Infinity, bottom = -Infinity;
+  // При обороте радиус вершины задаёт её крайние положения по обеим экранным осям.
+  for (const block of blocks) {
+    for (const [x, y, z] of block.verts) {
+      const radius = Math.hypot(x - pivot[0], z - pivot[2]);
+      const vertical = (pivot[1] - y) * cosPitch;
+      halfWidth = Math.max(halfWidth, radius);
+      top = Math.min(top, vertical - radius * sinPitch);
+      bottom = Math.max(bottom, vertical + radius * sinPitch);
+    }
+  }
+  return { halfWidth, top, bottom };
+}
+
 /**
  * Вписать модель в рамку изометрии: центр вращения (центр габаритов в координатах чертежа), размер блока в px и
- * сдвиг по вертикали. Обычная рамка оставляет запас под пустые слоты. Режим 'fit' учитывает текущие предметы и подставку.
+ * сдвиг по вертикали. Обычная рамка оставляет запас под пустые слоты. Режим 'fit' учитывает подставку и предметы.
  * Общий для 2D (VoxelView) и 3D (VoxelView3D) — превью одинаково занимают рамку.
  */
-export function fitModel(opts: VoxelViewOpts): { pivot: [number, number, number]; px: number; offsetY: number } {
+export function fitModel(opts: VoxelViewOpts): {
+  pivot: Vec3; px: number; offsetY: number; gearExtent?: ReturnType<typeof fullTurnExtent>;
+} {
   // габариты и масштаб — по полной модели, чтобы при сборке она не прыгала
   const full = prepareModel(opts.blocks);
   const pivot = bounds(full).center;
@@ -134,26 +158,17 @@ export function fitModel(opts: VoxelViewOpts): { pivot: [number, number, number]
     ? prepareModel([...opts.blocks, ...opts.slots.flatMap((sl) => Array.from({ length: Math.ceil(opts.reserve ?? 3) + 1 }, (_, dy) => dy).map((dy) => ({ shape: 'cube' as const, pos: [sl.pos[0], sl.pos[1] + dy - 0.5, sl.pos[2]] as Vec3, rot: [0, 0, 0] as Vec3 })))])
     : full;
   // и сами предметы в позе покоя — иначе наклонённое оружие вылезает за рамку
-  const items = opts.equipped && opts.slots ? restItems(opts.equipped, opts.slots, opts.pedestal === 'fit' && !!opts.idle) : [];
+  const frameGear = opts.pedestal === 'fit' ? opts.fitEquipment ?? opts.equipped : opts.equipped;
+  const animated = opts.pedestal === 'fit' && !!opts.idle;
+  const items = frameGear && opts.slots ? restItems(frameGear, opts.slots, animated) : [];
   const fitAll = items.length ? [...fit, ...prepareModel(items)] : fit;
   let w = 0, top = Infinity, bottom = -Infinity;
   if (opts.pedestal === 'fit') {
     const disk = pedestalExtent(opts.blocks, { pivot, px: 1, offsetY: 0 });
-    w = disk.halfWidth * 2;
-    top = disk.top;
-    bottom = disk.bottom;
-    const pitch = PITCH_DEG * Math.PI / 180;
-    const sinPitch = Math.sin(pitch), cosPitch = Math.cos(pitch);
-    // При полном обороте радиус вершины задаёт её крайние положения по обеим экранным осям.
-    for (const block of fitAll) {
-      for (const [x, y, z] of block.verts) {
-        const radius = Math.hypot(x - pivot[0], z - pivot[2]);
-        const vertical = (pivot[1] - y) * cosPitch;
-        w = Math.max(w, radius * 2);
-        top = Math.min(top, vertical - radius * sinPitch);
-        bottom = Math.max(bottom, vertical + radius * sinPitch);
-      }
-    }
+    const extent = fullTurnExtent(fitAll, pivot);
+    w = 2 * Math.max(disk.halfWidth, extent.halfWidth);
+    top = Math.min(disk.top, extent.top);
+    bottom = Math.max(disk.bottom, extent.bottom);
   } else {
     for (const yaw of [0, 90, 180, 270, opts.yaw ?? 0]) {
       const e = projectedExtent(projectModel(fitAll, { yaw, pivot }));
@@ -163,7 +178,13 @@ export function fitModel(opts: VoxelViewOpts): { pivot: [number, number, number]
     }
   }
   const px = Math.min(opts.width / Math.max(w, 1e-3), opts.height / Math.max(bottom - top, 1e-3), opts.maxBlockPx ?? 40);
-  return { pivot, px, offsetY: -((top + bottom) / 2) * px };
+  const offsetY = -((top + bottom) / 2) * px;
+  if (frameGear === opts.equipped || !opts.equipped?.some(Boolean) || !opts.slots) return { pivot, px, offsetY };
+
+  // Крупное оружие может выйти из рамки масштаба. Оставляем ему место в буфере 3D-превью.
+  const gear = fullTurnExtent(prepareModel(restItems(opts.equipped, opts.slots, animated)), pivot);
+  const gearExtent = { halfWidth: gear.halfWidth * px, top: gear.top * px + offsetY, bottom: gear.bottom * px + offsetY };
+  return { pivot, px, offsetY, gearExtent };
 }
 
 /** Порог, после которого нажатие считается жестом поворота, px. */
@@ -213,7 +234,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
   private readonly contourRows = new Float32Array((CONTOUR_STEPS + 1) * 4);
   private readonly fireContourRows = new Float32Array((FIRE_CONTOUR_STEPS + 1) * 4);
   private readonly slotAnchors = new Map<number, Vec3>();
-  private readonly activeArtifacts = new Map<number, ArtifactEffect['kind']>();
+  private readonly activeArtifacts = new Map<number, ActiveArtifact>();
   private weaponBoosted = false;
   private readonly statuses = new Map<number, Set<EffectId>>();
   private statusContours: StatusBand[] = [];
@@ -246,6 +267,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
     this.gfx = scene.add.graphics();
     this.markers = scene.add.container(0, 0);
     this.add([this.gfx, this.markers]);
+    if (opts.pedestal) attachPedestalShadow(this, pedestalExtent(opts.blocks, fit));
     this.setSize(opts.width, opts.height);
 
     if (opts.interactive) {
@@ -253,7 +275,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
       this.add(zone);
       zone.on('pointermove', (p: Phaser.Input.Pointer) => {
         if (this.drag?.active) return;
-        const face = this.faceAt(p);
+        const face = this.faceAt(scene.cameras.main.getWorldPoint(p.x, p.y));
         this.hover(face?.block ?? null, opts.faceHoverColor ? face?.faceIndex : undefined);
       });
       zone.on('pointerout', () => this.hover(null));
@@ -262,7 +284,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
       });
       zone.on('pointerup', (p: Phaser.Input.Pointer) => {
         if (this.drag?.active) return; // был жест поворота — не клик
-        const face = this.faceAt(p);
+        const face = this.faceAt(scene.cameras.main.getWorldPoint(p.x, p.y));
         if (face) this.emit('blockclick', face.block, this.prepared[face.block].normals[face.faceIndex]);
       });
       // жест поворота: тянем по горизонтали; отслеживаем и за пределами зоны
@@ -335,7 +357,8 @@ export class VoxelView extends Phaser.GameObjects.Container {
         a.hit = undefined;
         hit();
       }
-      if (u >= 1) this.actions.delete(slot);
+      const returnMs = a.kind === 'artifact' && !this.activeArtifacts.has(slot) ? ARTIFACT_RETURN_MS : 0;
+      if (now >= a.start + a.dur + returnMs) this.actions.delete(slot);
     }
     if (this.bodyAnim && now - this.bodyAnim.start >= this.bodyAnim.dur) this.bodyAnim = undefined;
     if (spinning || (this.opts.idle && this.opts.equipped?.some((e) => e)) || this.attContours.length || this.actions.size || this.bodyAnim || this.statuses.size || this.statusContoursDirty || this.poisonDrips?.active || this.hitPattern) this.redraw();
@@ -381,18 +404,18 @@ export class VoxelView extends Phaser.GameObjects.Container {
     return this.redraw();
   }
 
-  /** Срабатывание артефакта: подпрыгивает, увеличивается и вспыхивает. */
+  /** Срабатывание артефакта: взлетает, вращается, увеличивается и вспыхивает. */
   playArtifact(slot: number, dur: number, color: number) {
-    this.actions.set(slot, { kind: 'artifact', start: this.scene.time.now, dur, color });
+    const start = this.scene.time.now;
+    this.actions.set(slot, { kind: 'artifact', start, dur, color });
+    const active = this.activeArtifacts.get(slot);
+    if (active) active.spinStart = start + dur;
     return this.redraw();
   }
 
   setArtifactActive(slot: number, kind: ArtifactEffect['kind'] | null) {
-    if (kind) this.activeArtifacts.set(slot, kind);
-    else {
-      this.activeArtifacts.delete(slot);
-      if (this.actions.get(slot)?.kind === 'artifact') this.actions.delete(slot);
-    }
+    if (kind) this.activeArtifacts.set(slot, { kind, spinStart: this.scene.time.now });
+    else this.activeArtifacts.delete(slot);
     return this.redraw();
   }
 
@@ -449,7 +472,8 @@ export class VoxelView extends Phaser.GameObjects.Container {
     for (const [k, a] of this.actions) {
       const at = this.slotAnchors.get(k);
       if (a.kind !== 'artifact' || !at) continue;
-      const u = Math.min(1, (now - a.start) / a.dur);
+      const u = (now - a.start) / a.dur;
+      if (u >= 1) continue;
       const color = a.color ?? ARTIFACT_GLOW.shield;
       const p = projectPoint(at, this.yaw, this.effPivot());
       const x = p.x * this.px, y = p.y * this.px + this.offsetY;
@@ -517,16 +541,18 @@ export class VoxelView extends Phaser.GameObjects.Container {
       // покачивание со сдвигом фазы по слотам, чтобы предметы не двигались синхронно; на превью — неподвижно
       const isArtifact = sl.type === 'Artifact';
       const rest = idleItemPose(isArtifact, k, this.opts.idle ? now - this.t0 : undefined);
-      const pose = a?.kind === 'attack' && a.style ? samplePose(ATTACK_KEYS[a.style], u) : rest;
-      const bump = a?.kind === 'artifact' ? Math.sin(Math.PI * u) : 0;
-      const kind = this.activeArtifacts.get(k) ?? (this.weaponBoosted && sl.type === 'Hand' ? 'damageBoost' : undefined);
+      const active = this.activeArtifacts.get(k);
+      const kind = active?.kind ?? (this.weaponBoosted && sl.type === 'Hand' ? 'damageBoost' : undefined);
+      const motion = isArtifact ? sampleArtifactMotion(now, rest.pos[1] * (sl.scale ?? SLOT_SCALE), active, a?.kind === 'artifact' ? a : undefined) : undefined;
+      const pose = motion ? { rot: [0, motion.yaw, 0] as Vec3, pos: [0, 0, 0] as Vec3 }
+        : a?.kind === 'attack' && a.style ? samplePose(ATTACK_KEYS[a.style], u) : rest;
+      const bump = motion?.bump ?? 0;
       const pulse = kind ? { color: ARTIFACT_GLOW[kind], strength: 0.54 + 0.14 * Math.sin(now / 145 + k) + 0.25 * bump }
         : a?.color !== undefined ? { color: a.color, strength: 0.7 * bump } : undefined;
       const element = !isArtifact ? this.opts.slotEffects?.[k]?.find((effect) => effect !== 'shield' && effect !== 'burn') : undefined;
       const gemGlow = element ? { color: EFFECT_TINT[element], strength: 0.42 + 0.12 * Math.sin(now / 170) } : undefined;
-      const scale = this.opts.idle && isArtifact ? (kind ? battleArtifactScale(true, bump) : 1 + 0.35 * bump) : 1;
-      const lift = (isArtifact && kind ? 0.25 : 0) + 1.4 * bump;
-      const placed = placeItem(model.blocks, sl.pos, sl.isLeftHand, pose, { slot: sl.scale, model: model.scale }, { scale, lift });
+      const mount = isArtifact ? artifactMount(model.blocks) : undefined;
+      const placed = placeItem(model.blocks, sl.pos, sl.isLeftHand, pose, { slot: sl.scale, model: model.scale }, { ...motion, pivot: mount?.pivot });
       const xf = placed[0]?.xf;
       const elements = this.slotElements[k];
       if (xf && elements?.bands.length) {
@@ -535,7 +561,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
       if (xf && this.opts.idle) {
         const ys = model.blocks.map((b) => b.pos[1]);
         const top = Math.max(...ys) + 0.5, bottom = Math.min(...ys) - 0.5;
-        const local = mul(xf.m, [0, bottom + (top - bottom) * 0.58, 0]);
+        const local = mul(xf.m, mount?.center ?? [0, bottom + (top - bottom) * 0.58, 0]);
         this.slotAnchors.set(k, [xf.t[0] + local[0], xf.t[1] + local[1], xf.t[2] + local[2]]);
       }
       for (const [i, b] of placed.entries()) {
@@ -602,6 +628,13 @@ export class VoxelView extends Phaser.GameObjects.Container {
   setNeutral(neutral: boolean) {
     this.opts.neutral = neutral;
     return this.redraw();
+  }
+
+  setBlockScale(index: number, scale: number) {
+    const blocks = [...this.opts.blocks];
+    blocks[index] = { ...blocks[index], scale };
+    this.opts.blocks = blocks;
+    return this.setLookOf(this.opts.lookOf);
   }
 
   /** Сменить вид блоков (силуэт / поставлен). Пересчитывает, какие грани закрыты соседями. */
@@ -708,7 +741,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
         g.fillStyle(shade(GHOST_BLOCK, f.light), 0.05 * alpha).fillPoints(pts, true);
         g.lineStyle(1, this.opts.faintOutline?.color ?? GHOST_BLOCK, (this.opts.faintOutline?.opacity ?? 0.13) * alpha).strokePoints(pts, true);
       } else if (mode === 'broken') {
-        // разбитый куб в бою: цвет статы, полупрозрачный, с заметным контуром
+        // разбитый куб в бою: цвет характеристики, полупрозрачный, с заметным контуром
         g.fillStyle(shade(base, f.light), 0.22 * alpha).fillPoints(pts, true);
         g.lineStyle(1.5, shade(base, f.light * 0.55), 0.7 * alpha).strokePoints(pts, true);
       } else if (mode === 'ghost') {
@@ -723,6 +756,10 @@ export class VoxelView extends Phaser.GameObjects.Container {
         g.fillStyle(shade(base, f.light), (f.opacity < 1 ? f.opacity * 0.55 : 1) * alpha).fillPoints(pts, true);
         g.lineStyle(1, shade(base, f.light * 0.62), 0.9 * f.opacity * alpha).strokePoints(pts, true);
         if (mode === 'solid' && this.opts.pattern === 'spots') this.drawSpots(g, pts, base, f.light, alpha);
+        if (this.opts.blocks[f.block]?.cubeMaterial === 'magic') {
+          g.lineStyle(4, 0x5676ff, 0.18 * alpha).strokePoints(pts, true);
+          g.lineStyle(1, 0xa2c5ff, 0.75 * alpha).strokePoints(pts, true);
+        }
         const statuses = this.statuses.get(f.block);
         if (statuses) for (const effect of statuses) {
           if (effect === 'burn') continue;

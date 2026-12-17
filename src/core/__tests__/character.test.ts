@@ -24,7 +24,7 @@ function withLobster(): PlayerState {
 const inv = (s: PlayerState, itemId: string) => s.inventory.find((e) => e.itemId === itemId)!.uid;
 
 describe('формулы из доки', () => {
-  it('крит/уворот: таблица из таба «Статы»', () => {
+  it('крит/уворот: таблица из таба «Характеристики»', () => {
     expect(procChance(0)).toBe(0);
     expect(critChance(10, 20)).toBeCloseTo(0.125, 3);
     expect(critChance(50, 100)).toBeCloseTo(0.375, 3);
@@ -38,7 +38,7 @@ describe('формулы из доки', () => {
     expect(strBroken.crit).toBe(0);
     expect(strBroken.dodge).toBeGreaterThan(0);
   });
-  it('урон: эталон Base 10, стата 50, ур. 10 → 25; минус 10 очков → ×0.75', () => {
+  it('урон: эталон Base 10, характеристика 50, ур. 10 → 25; минус 10 очков → ×0.75', () => {
     expect(10 * damageScaling(50, 10)).toBeCloseTo(25);
     expect(damageCondition(50, 40)).toBeCloseTo(0.75);
     expect(damageCondition(50, 0)).toBe(0.3);
@@ -50,7 +50,7 @@ describe('формулы из доки', () => {
     expect(armorAbsorb(10000)).toBe(0.85);
     expect(armorAbsorb(0)).toBe(0);
   });
-  it('статы как в Sandbox Arena: базовая стата чертежа + 1 за куб', () => {
+  it('характеристики как в Sandbox Arena: базовая характеристика чертежа + 1 за куб', () => {
     const st = characterStats(lobster, stats38());
     expect(st.base.Strength).toBe(5 + 13);
     expect(st.base.Dexterity).toBe(5 + 13);
@@ -58,11 +58,11 @@ describe('формулы из доки', () => {
     expect(st.maxMana).toBe(0);
     expect(st.base.Luck).toBe(0);
   });
-  it('разбитый куб снимает 1 очко своей статы (как Stats.AdjustStats в клиенте)', () => {
+  it('разбитый куб снимает 1 очко своей характеристики (как Stats.AdjustStats в клиенте)', () => {
     const st = characterStats(lobster, stats38(), [0, 1]);
     expect(st.current.Strength).toBe(5 + 13 - 2);
   });
-  it('разбитые блоки снижают текущую стату и урон', () => {
+  it('разбитые блоки снижают текущую характеристику и урон', () => {
     const full = characterStats(lobster, stats38());
     const hurt = characterStats(lobster, stats38(), [0, 1, 2]); // три блока силы
     expect(hurt.current.Strength).toBeLessThan(full.current.Strength);
@@ -89,12 +89,13 @@ describe('формулы из доки', () => {
 });
 
 describe('персонаж', () => {
-  it('слоты принимают только свой тип; рюкзак — не предмет снаряжения', () => {
+  it('слоты принимают только свой тип снаряжения', () => {
     expect(slotAccepts(lobster, 0, getItem('rustySword'))).toBe(true);
     expect(slotAccepts(lobster, 2, getItem('rustySword'))).toBe(false);
     expect(slotAccepts(lobster, 2, getItem('reflectionArtifact'))).toBe(true);
-    expect(slotAccepts(lobster, 'rucksack', getItem('rucksack'))).toBe(false);
-    expect(slotAccepts(lobster, 'rucksack', getItem('pouch'))).toBe(false);
+    expect(slotAccepts(lobster, 'rucksack', getItem('rucksack'))).toBe(true);
+    expect(slotAccepts(lobster, 'rucksack', getItem('pouch'))).toBe(true);
+    expect(slotAccepts(lobster, 'rucksack', getItem('rustySword'))).toBe(false);
   });
   it('после крафта персонаж уже в списке: пустые слоты, имя меняется', () => {
     let s = withLobster();
@@ -105,17 +106,17 @@ describe('персонаж', () => {
     s = renameCharacter(s, c.uid, '  Клешня  ')!;
     expect(s.characters[0].name).toBe('Клешня');
   });
-  it('новый персонаж: встроенный рюкзак на 3 ячейки и все 6 малых зелий по 5 зарядов', () => {
+  it('у нового персонажа надет подсумок и есть шесть пустых ячеек расходников', () => {
     const s = withLobster();
     const c = s.characters[0];
-    expect(c.rucksackLevel).toBe(1);
+    expect(c.rucksack?.itemId).toBe('pouch');
     expect(bagSlots(c)).toHaveLength(3);
-    expect(Object.keys(c.potions)).toHaveLength(6);
-    for (const p of Object.values(c.potions)) expect(p).toEqual({ level: 1, charges: 5 });
+    expect(c.consumables).toEqual([null, null, null, null, null, null]);
     const withBag = addItem(s, 'rucksack', 1, 1);
-    expect(equip(withBag, c.uid, 'rucksack', inv(withBag, 'rucksack'))).toBeNull();
+    const changed = equip(withBag, c.uid, 'rucksack', inv(withBag, 'rucksack'))!;
+    expect(bagSlots(changed.characters[0])).toHaveLength(6);
   });
-  it('требование статы: считается с базой 5', () => {
+  it('требование характеристики: считается с базой 5', () => {
     const noDex: Stat[] = [...Array(26).fill('Strength'), ...Array(12).fill('Stamina')];
     const st = characterStats(lobster, noDex);
     expect(requirementGap(getItem('rustySword'), st)).toBe(0); // база ловкости 5 — меч берётся и без кубов
@@ -149,7 +150,7 @@ describe('персонаж', () => {
     expect(s.characters).toHaveLength(0);
     expect(s.inventory.some((e) => e.itemId === 'rustySword')).toBe(true);
   });
-  it('во встроенный рюкзак кладутся ресурсы и снаряжение, но не старые зелья и сумки', () => {
+  it('в рюкзак кладутся ресурсы, оружие и артефакты', () => {
     let s = withLobster();
     const cu = s.characters[0].uid;
     expect(bagSlots(s.characters[0])).toHaveLength(3);
@@ -163,6 +164,6 @@ describe('персонаж', () => {
     expect(putInBag(s, cu, 1, inv(s, 'restoreArmorVial'))).toBeNull();
     s = addItem(s, 'pouch', 1, 1);
     expect(putInBag(s, cu, 1, inv(s, 'pouch'))).toBeNull();
-    expect(unequip(s, cu, 'rucksack')).toBeNull();
+    expect(unequip(s, cu, 'rucksack')?.characters[0].rucksack).toBeNull();
   });
 });

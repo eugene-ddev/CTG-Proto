@@ -3,7 +3,7 @@ import { STAT_SHORT } from '../data/labels';
 import type { EffectId, Stat } from '../data/types';
 import { ResourceBar } from './ResourceBar';
 import { text } from './text';
-import { DEPTH, WOOD_COLOR as COLOR, WOOD_STAT_COLOR as STAT_COLOR } from './theme';
+import { ARENA_FOREGROUND, DEPTH, WOOD_COLOR as COLOR, WOOD_STAT_COLOR as STAT_COLOR } from './theme';
 import { attachTooltip, type TooltipContent } from './Tooltip';
 
 const BAR_W = 250;
@@ -27,16 +27,17 @@ export interface StatusIcon {
   tooltip: () => TooltipContent;
 }
 
-export function fighterHud(scene: Phaser.Scene, edge: number, y: number, fighter: string, right = false) {
+export function fighterHud(scene: Phaser.Scene, edge: number, y: number, fighter: string, right = false,
+  foreground: { text: string; quiet: string } = ARENA_FOREGROUND.dark) {
   const ox = right ? 1 : 0;
   const barX = right ? edge - BAR_W : edge;
-  const name = text(scene, edge, y + 16, fighter, { kind: 'display', size: 24, color: COLOR.light }).setOrigin(ox, 0);
-  const critText = text(scene, edge, y + 44, '', { size: 11, color: COLOR.lightQuiet }).setOrigin(ox, 0);
-  const dodgeText = text(scene, edge, y + 44, '', { size: 11, color: COLOR.lightQuiet }).setOrigin(ox, 0);
+  const name = text(scene, edge, y + 16, fighter, { kind: 'display', size: 24, color: foreground.text }).setOrigin(ox, 0);
+  const critText = text(scene, edge, y + 44, '', { size: 11, color: foreground.quiet }).setOrigin(ox, 0);
+  const dodgeText = text(scene, edge, y + 44, '', { size: 11, color: foreground.quiet }).setOrigin(ox, 0);
   const hp = new ResourceBar(scene, barX, y + 62, BAR_W, 14, COLOR.hp, 'КБ', true);
   const st = new ResourceBar(scene, barX, y + 79, BAR_W, 11, COLOR.stamina, 'ВН', true);
   const mp = new ResourceBar(scene, barX, y + 93, BAR_W, 11, COLOR.mana, 'МН', true);
-  // полоса целей под барами: статы бойца в порядке атаки соперника, ширина — по числу кубов (куда целит соперник)
+  // полоса целей под барами: характеристики бойца в порядке атаки соперника, ширина — по числу кубов (куда целит соперник)
   const targets = scene.add.container(barX, y + 110);
   const status = scene.add.container(0, y + ICON.y);
   return { name, critText, dodgeText, hp, st, mp, targets, status };
@@ -52,7 +53,7 @@ export function drawBattleStatus(scene: Phaser.Scene, container: Phaser.GameObje
     const label = text(scene, x + ICON.w / 2, ICON.h / 2, ic.label, { kind: 'mono', size: 11, weight: 700, color: '#ffffff' }).setOrigin(0.5).setStroke('#000000', 3);
     const parts: Phaser.GameObjects.GameObject[] = [g, label];
     if (ic.slash) {
-      // перечёркнуто: тёмная подложка + светлая черта, видна на любом цвете статы
+      // перечёркнуто: тёмная подложка + светлая черта, видна на любом цвете характеристики
       g.lineStyle(5, 0x000000, 0.85).lineBetween(x + 4, ICON.h - 3, x + ICON.w - 4, 3);
       g.lineStyle(2, 0xffffff, 1).lineBetween(x + 4, ICON.h - 3, x + ICON.w - 4, 3);
     }
@@ -102,8 +103,8 @@ export function battleTurnMarker(scene: Phaser.Scene, x: number, y: number, visi
   return marker;
 }
 
-export function battleSlotDivider(scene: Phaser.Scene, x: number, y: number) {
-  return scene.add.rectangle(x, y, 2, 64, 0xe6e2d8, 0.35);
+export function battleSlotDivider(scene: Phaser.Scene, x: number, y: number, color: number = ARENA_FOREGROUND.dark.divider) {
+  return scene.add.rectangle(x, y, 2, 64, color, 0.35);
 }
 
 export function battleCooldown(scene: Phaser.Scene, x: number, y: number) {

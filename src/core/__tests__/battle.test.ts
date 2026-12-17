@@ -65,7 +65,7 @@ describe('бой', () => {
     expect(step(b, { side: 'player', slot: 2 }).some((e) => e.t === 'artifact')).toBe(false);
     expect(b.player.mana).toBe(remaining);
   });
-  it('разбитый куб снимает 1 очко своей статы', () => {
+  it('разбитый куб снимает 1 очко своей характеристики', () => {
     const b = createBattle(1, me(), generateOpponent(1));
     const p = b.player;
     const str = p.stats.Strength;
@@ -107,7 +107,7 @@ describe('бой', () => {
       expect(cube.hp).toBe(20);
     }
   });
-  it('противники — пресеты Sandbox: кубы подряд по статам, оружие и камни, свой порядок атаки', () => {
+  it('противники — пресеты Sandbox: кубы подряд по характеристикам, оружие и камни, свой порядок атаки', () => {
     const o = opponentFromPreset(OPPONENT_PRESETS[1]);
     expect(o.blueprintId).toBe('bp-waran');
     expect(o.blockStats.slice(0, 10).every((s) => s === 'Dexterity')).toBe(true);
@@ -128,7 +128,7 @@ describe('бой', () => {
   });
 });
 
-describe('пороги стат', () => {
+describe('пороги характеристик', () => {
   /** Разбить куб ровно его прочностью — без переноса остатка. */
   const smash = (b: BattleState, f: Fighter, stat: Stat, n: number) => {
     for (let k = 0; k < n; k++) {
@@ -138,13 +138,13 @@ describe('пороги стат', () => {
   };
   const disables = (b: BattleState) => b.log.filter((e) => e.t === 'disable');
 
-  it('больше половины кубов статы разбито — стата отключается, событие одно', () => {
+  it('больше половины кубов характеристики разбито — характеристика отключается, событие одно', () => {
     const b = createBattle(1, me(), generateOpponent(1));
     const p = b.player; // Ловкости 13 кубов → порог 7
     expect(cubesToDisable(p, 'Dexterity')).toBe(7);
     expect(cubesToDisable(p, 'Luck')).toBeNull(); // кубов нет
     expect(cubesToDisable(p, 'Armor')).toBeNull(); // у брони порога нет
-    // стат без кубов (Интеллект, Удача) отключены с начала боя
+    // характеристик без кубов (Интеллект, Удача) отключены с начала боя
     expect(p.disabled).toEqual(['Intelligence', 'Luck']);
     smash(b, p, 'Dexterity', 6);
     expect(p.disabled).toEqual(['Intelligence', 'Luck']);
@@ -158,7 +158,7 @@ describe('пороги стат', () => {
     expect(b.log[k - 1]).toMatchObject({ t: 'break', stat: 'Dexterity' });
   });
 
-  it('разбитые до боя кубы считаются: стата отключена с первого хода', () => {
+  it('разбитые до боя кубы считаются: характеристика отключена с первого хода', () => {
     const dex = stats38.map((s, i) => (s === 'Dexterity' ? i : -1)).filter((i) => i >= 0).slice(0, 7);
     const f = createFighter('player', { ...me(), brokenBlocks: dex });
     expect(f.disabled).toEqual(['Dexterity', 'Intelligence', 'Luck']);
@@ -194,7 +194,7 @@ describe('раскопка', () => {
     const col = f.columns.find((c) => c.includes(i))!;
     return col.slice(0, col.indexOf(i)).some((j) => f.blocks[j].alive);
   };
-  /** Сколько живых кубов закрывает ближайший куб статы stat в лучшем столбике. */
+  /** Сколько живых кубов закрывает ближайший куб характеристики stat в лучшем столбике. */
   const bestCost = (f: Fighter, stat: Stat) =>
     Math.min(...f.columns.map((col) => {
       const alive = col.filter((j) => f.blocks[j].alive);
@@ -225,7 +225,7 @@ describe('раскопка', () => {
     }
   });
 
-  it('главная цель открыта — бьём её сразу; цели нет — следующая стата приоритета', () => {
+  it('главная цель открыта — бьём её сразу; цели нет — следующая характеристика приоритета', () => {
     const e = createFighter('enemy', me());
     const front = e.columns.map((c) => c[0]);
     const stat = e.blocks[front[0]].stat;
@@ -591,7 +591,7 @@ describe('крит и уворот требуют живых кубов', () => 
   });
 });
 
-describe('стата без кубов отключена с начала боя', () => {
+describe('характеристика без кубов отключена с начала боя', () => {
   it('нет кубов Силы — силовое оружие бьёт со штрафом; с кубами — без', () => {
     const noStr: Stat[] = [...Array(26).fill('Dexterity'), ...Array(12).fill('Stamina')];
     const weak = createFighter('player', { ...me([item('rustyAxe'), null, null, null, null]), blockStats: noStr });
@@ -599,7 +599,7 @@ describe('стата без кубов отключена с начала боя
     const one: Stat[] = ['Strength', ...noStr.slice(1)];
     const armed = createFighter('player', { ...me([item('rustyAxe'), null, null, null, null]), blockStats: one });
     expect(armed.disabled).not.toContain('Strength');
-    // один куб даёт +1 к стате (чуть больше урона) и снимает штраф ×strengthWeaponMultiplier
+    // один куб даёт +1 к характеристике (чуть больше урона) и снимает штраф ×strengthWeaponMultiplier
     expect(slotDamageValue(weak, weak.slots[0]) / slotDamageValue(armed, armed.slots[0])).toBeLessThan(THRESHOLDS.strengthWeaponMultiplier + 0.01);
   });
   it('нет кубов Удачи — крита нет; нет кубов Ловкости — уворота нет', () => {

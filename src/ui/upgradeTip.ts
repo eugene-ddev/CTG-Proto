@@ -1,6 +1,5 @@
 import { COMBAT, equipmentAbility } from '../data/catalog';
-import { MAX_ARTIFACT_LEVEL } from '../data/artifacts';
-import { artifactUpgradeText, weaponPerkText } from '../data/labels';
+import { weaponPerkText } from '../data/labels';
 import type { Item } from '../data/types';
 import { perkOf } from '../core/battle';
 import type { TooltipContent } from './Tooltip';
@@ -11,14 +10,6 @@ import type { TooltipContent } from './Tooltip';
  */
 export function upgradeTip(item: Item | null | undefined): TooltipContent | undefined {
   if (!item) return undefined;
-  if (item.kind === 'artifact' && item.artifact) {
-    const artifact = item.artifact;
-    const levels = Array.from({ length: MAX_ARTIFACT_LEVEL }, (_, i) => ({
-      label: `Уровень ${i + 1}`, desc: artifactUpgradeText(artifact, i + 1), on: i < item.itemLevel,
-      icon: { ...item, itemLevel: i + 1 },
-    }));
-    return { title: `${item.name} · прокачка`, levels };
-  }
   if (item.kind !== 'weapon') return undefined;
   const { max } = COMBAT.weaponLevels;
   const pattern = item.pattern ?? 'carry';

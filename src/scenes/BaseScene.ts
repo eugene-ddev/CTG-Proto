@@ -4,60 +4,75 @@ import Phaser from 'phaser';
 import { DEFAULT_SERIES_LENGTH, isSeriesLength } from '../core/arena';
 import { cubeCount } from '../core/state';
 import type { CraftTarget } from '../core/craftTarget';
-import { drawArenaBackground, solidBackground } from '../ui/Background';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { pvpExitDialog } from '../ui/PvpDialogs';
 import { isTyping } from '../ui/TextField';
 import { text } from '../ui/text';
-import { COLOR, setWoodTheme } from '../ui/theme';
+import { ARENA_FOREGROUND, screenArenaTheme, setScreenArenaTheme, setWoodTheme, surfacePalette, type ContentSurface } from '../ui/theme';
 import { SCENE, type SceneKey } from './keys';
 import { store } from '../game/store';
+import type { ArenaTheme } from '../game/battleGraphics';
 import type { PlayerState } from '../core/state';
 import type { Card } from '../ui/Panel';
 import type { SeriesLength } from '../data/types';
 import type { OpponentSceneData } from './keys';
+import type { ArenaEnvironmentScene } from './ArenaEnvironmentScene';
+import { anchorToEdge, centerViewport } from '../ui/viewport';
 
 export interface HeaderOpts extends ScreenTitleOpts {
-  backgroundColor?: number;
   /** Куда ведёт кнопка «Назад» и ESC. null — кнопки нет. */
   back?: SceneKey | null;
   backData?: object;
   /** Шапка показывает навигацию для предпросмотра отдельного экрана в UI-ките. */
   preview?: boolean;
+  previewTheme?: ArenaTheme;
 }
 
 const FADE_MS = 140;
 const CRAFT_TARGET_KEY = 'craft.target';
 const SERIES_LENGTH_KEY = 'arena.selectedLength';
 
-/** Общая основа экранов: фон, шапка, переходы с затемнением. */
+/** Общая основа экранов: шапка и переходы поверх окружения. */
 export abstract class BaseScene extends Phaser.Scene {
   private leaving = false;
 
+  protected get contentSurface(): ContentSurface {
+    return 'arena';
+  }
+
+  protected get screenPalette() {
+    return surfacePalette(this, this.contentSurface);
+  }
+  protected get arenaForeground() {
+    return ARENA_FOREGROUND[screenArenaTheme(this)];
+  }
+
   protected setupScreen(opts: HeaderOpts) {
     this.leaving = false;
+    centerViewport(this);
     setWoodTheme(this, true);
+    setScreenArenaTheme(this, opts.previewTheme);
+    this.scene.get<ArenaEnvironmentScene>(SCENE.environment).setTheme(screenArenaTheme(this));
     // контекст сборки живёт только в «Чертежах» и крафте — любой другой экран его сбрасывает
     if (!opts.preview && this.scene.key !== SCENE.blueprints && this.scene.key !== SCENE.craft) this.setCraftTarget(null);
-    if (opts.backgroundColor === undefined) drawArenaBackground(this);
-    else solidBackground(this, opts.backgroundColor);
-    this.cameras.main.fadeIn(FADE_MS, 0, 0, 0);
+    const camera = this.cameras.main.setAlpha(0);
+    this.tweens.add({ targets: camera, alpha: 1, duration: FADE_MS });
 
     if (opts.tab) {
       screenNavigation(this, opts.tab, (tab) => this.openTab(tab), opts.preview, opts.preview ? undefined : store.state.arenaRun?.fight);
     }
-    screenTitle(this, opts);
+    screenTitle(this, { ...opts, foreground: this.arenaForeground });
 
     const back = opts.back === undefined ? (opts.tab ? null : SCENE.menu) : opts.back;
     if (back) {
       const leave = () => this.go(back, opts.backData);
-      new Button(this, 96, 52, back === SCENE.uiKit ? 'К UI-киту' : back === SCENE.menu ? 'В меню' : 'Назад', {
+      anchorToEdge(new Button(this, 96, 52, back === SCENE.uiKit ? 'К UI-киту' : back === SCENE.menu ? 'В меню' : 'Назад', {
         variant: 'beige',
         width: 150,
         height: 46,
         onClick: leave,
-      });
+      }), 'left', 21);
       this.input.keyboard?.on('keydown-ESC', () => {
         // открытая модалка сама обработает ESC
         if (!this.children.list.some((c) => c instanceof Modal) && !isTyping(this)) leave();
@@ -67,7 +82,7 @@ export abstract class BaseScene extends Phaser.Scene {
 
 
 
-  /** Для какой ячейки бойца идёт сборка (пришли «+» → «К чертежам»). */
+  /** Для какой ячейки бойца идёт сборка. */
   protected get craftTarget(): CraftTarget | null {
     return (this.registry.get(CRAFT_TARGET_KEY) as CraftTarget | null | undefined) ?? null;
   }
@@ -125,19 +140,18 @@ export abstract class BaseScene extends Phaser.Scene {
     this.watch((s) => card.setAside(`Кубы · ${cubeCount(s)}`));
   }
 
-  /** Переход на другую сцену с затемнением. */
+  /** Окна сцен плавно сменяют друг друга поверх общего фона. */
   go(key: SceneKey, data?: object) {
     if (this.leaving) return;
     this.leaving = true;
     const cam = this.cameras.main;
-    cam.resetFX(); // fade-in мог ещё идти — без сброса fadeOut будет проигнорирован
-    cam.fadeOut(FADE_MS, 0, 0, 0);
-    cam.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => this.scene.start(key, data));
+    this.tweens.killTweensOf(cam);
+    this.tweens.add({ targets: cam, alpha: 0, duration: FADE_MS, onComplete: () => this.scene.start(key, data) });
   }
 
   /** Плашка-заглушка: что появится на этом экране и на каком этапе. */
   protected stubNote(x: number, y: number, stage: string, what: string, width = 420) {
-    const t = text(this, x, y, `${stage}\n${what}`, { size: 15, color: COLOR.inkQuiet, align: 'center', wrap: width });
+    const t = text(this, x, y, `${stage}\n${what}`, { size: 15, color: this.arenaForeground.quiet, align: 'center', wrap: width });
     return t.setOrigin(0.5);
   }
 }

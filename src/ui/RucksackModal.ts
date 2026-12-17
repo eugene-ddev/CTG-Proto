@@ -1,12 +1,10 @@
 // Рюкзак бойца: между боями серии (и в лобби) — выпить зелье, сменить оружие или артефакт.
-// Содержимое рюкзака под риском: при поражении в PvP оно пропадает вместе с оружием в руках; уровень рюкзака остаётся.
 import Phaser from 'phaser';
-import { COMBAT, getBlueprint, getItem, hasItem } from '../data/catalog';
+import { getBlueprint, getItem, hasItem } from '../data/catalog';
 import { STAT_LABEL_GEN, itemDescription, itemRows } from '../data/labels';
 import { withUpgrade } from './upgradeTip';
 import { STATS, type CharacterBlueprint, type Item } from '../data/types';
 import { artifactSettingsOf, bagSlots, characterStats, itemOf, requirementGap } from '../core/character';
-import { rucksackUpgradeInfo } from '../core/upgrade';
 import { enableRucksackDrag } from './bagDrag';
 import { store as playerStore } from '../game/store';
 import { Button } from './Button';
@@ -17,7 +15,6 @@ import { dottedLine } from './Panel';
 import { POTION_BELT_HEIGHT, potionBelt } from './PotionBelt';
 import { Slot } from './Slot';
 import { text } from './text';
-import { attachTooltip } from './Tooltip';
 import { COLOR, STAT_COLOR } from './theme';
 
 const CELL = 64;
@@ -51,16 +48,6 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
 
     body.add(text(scene, 0, y, 'ЗЕЛЬЯ ПЕРСОНАЖА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     body.add(potionBelt(scene, c, 0, y + 20, render, { playerStore: store }));
-    const bagUp = onArena ? null : rucksackUpgradeInfo(store.state, charUid);
-    if (bagUp) {
-      const nextCapacity = COMBAT.characterUpgrades.rucksackLevels[bagUp.level]?.capacity;
-      const up = new Button(scene, w - 145, y + 48, bagUp.reason === 'max' ? 'Рюкзак · максимум' : `Рюкзак ${cells.length} → ${nextCapacity} · 1 набор`, {
-        variant: 'beige', width: 290, height: 44, size: 15,
-        onClick: () => store.act('upgradeRucksack', charUid),
-      }).setEnabled(bagUp.ok);
-      attachTooltip(up.hit, () => ({ title: 'Набор кожевника', rows: [['Нужно', '1'], ['Есть', String(bagUp.have)]], note: 'Уровень и ячейки рюкзака сохраняются при поражении.' }));
-      body.add(up);
-    }
     y += POTION_BELT_HEIGHT + 42;
 
     // надето: руки и артефакты
@@ -96,7 +83,7 @@ export function openRucksack(scene: Phaser.Scene, charUid: string, opts: { title
     y += CELL + 18;
 
     // ячейки рюкзака
-    body.add(text(scene, 0, y, `РЮКЗАК · ${cells.filter(Boolean).length}/${cells.length}`, { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
+    body.add(text(scene, 0, y, cells.length ? `РЮКЗАК · ${cells.filter(Boolean).length}/${cells.length}` : 'ЯЧЕЙКА РЮКЗАКА ПУСТА', { size: 12, color: COLOR.inkQuiet, letterSpacing: 1 }));
     y += 20;
     // на арене из рюкзака можно выбросить (крестик на ячейке) — освободить место под лут
     const crosses: Phaser.GameObjects.GameObject[] = [];

@@ -25,5 +25,5 @@ export function arenaSeriesPicker(scene: Phaser.Scene, x: number, y: number, ini
   }));
   root.add([title, ...buttons, reward]);
   select(initial);
-  return root;
+  return { root, title, reward };
 }

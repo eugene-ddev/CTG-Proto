@@ -12,8 +12,9 @@ import type { ScrollArea } from './ScrollArea';
 import { statCube } from './StatCube';
 import { COMBAT_STAT_DESCRIPTION, STAT_DESCRIPTION, STAT_ROW_HEIGHT, combatStatRow, statInfoButton } from './StatInfo';
 import { text } from './text';
-import { COLOR, STAT_COLOR, WOOD_COLOR, WOOD_STAT_COLOR, usesWoodTheme } from './theme';
+import { STAT_COLOR, WOOD_STAT_COLOR, surfacePalette, usesWoodTheme, type ContentSurface } from './theme';
 import { weaponRow } from './WeaponRow';
+import { lighten } from './VoxelView';
 
 const fmt1 = (v: number) => (Math.round(v * 10) / 10).toFixed(1).replace('.0', '');
 const pct = (v: number) => `${(v * 100).toFixed(1).replace('.0', '')}%`;
@@ -25,9 +26,9 @@ interface FighterInfo {
 }
 
 /** Сведения о бойце для правой колонки. */
-export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, character: CharacterState, gear: FighterInfo) {
+export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, character: CharacterState, gear: FighterInfo, surface?: ContentSurface) {
   const wood = usesWoodTheme(scene);
-  const palette = wood ? WOOD_COLOR : COLOR;
+  const palette = surfacePalette(scene, surface);
   const statColors = wood ? WOOD_STAT_COLOR : STAT_COLOR;
   const w = area.w;
   const infoX = w - INFO_ICON_BUTTON_SIZE / 2;
@@ -41,10 +42,10 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, charact
   };
   const line = () => {
     y += 4;
-    c.add(scene.add.container(0, y, [dottedLine(scene, 0, 0, w), scene.add.zone(0, 0, w, 1).setOrigin(0)]));
+    c.add(scene.add.container(0, y, [dottedLine(scene, 0, 0, w, palette.divider), scene.add.zone(0, 0, w, 1).setOrigin(0)]));
     y += 8;
   };
-  head('СТАТЫ');
+  head('ХАРАКТЕРИСТИКИ');
   const statSize = 14;
   const longest = Math.max(...STATS.map((s) => fmt1(st.current[s]).length));
   const separatorX = valueX - Math.max(3, longest) * 9 - 5;
@@ -57,19 +58,20 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, charact
     const r = scene.add.container(0, y);
     const label = STAT_LABEL[s];
     const number = (x: number, value: string, color: string) => text(scene, x, rowCenter, value, { kind: 'mono', size: statSize, color }).setOrigin(1, 0.5);
-    const color = `#${shade(statColors[s], wood ? 0.53 : 0.68).toString(16).padStart(6, '0')}`;
+    const swatch = palette.dark ? lighten(statColors[s], 0.6) : shade(statColors[s], wood ? 0.53 : 0.68);
+    const color = `#${swatch.toString(16).padStart(6, '0')}`;
     const suffix = bonus > 0.01 ? number(separatorX - 8, ` + ${fmt1(bonus)})`, palette.inkQuiet) : null;
     const cubes = number(separatorX - 8 - (suffix?.width ?? 0), String(count), color);
     const cubeX = cubes.x - cubes.width - 8;
     r.add([
       text(scene, 0, rowCenter, label, { size: 13, color: palette.ink }).setOrigin(0, 0.5),
-      statCube(scene, cubeX, rowCenter, 11, s), cubes,
+      statCube(scene, cubeX, rowCenter, 11, s, surface), cubes,
       text(scene, separatorX, rowCenter, '·', { kind: 'mono', size: statSize, color: palette.inkQuiet }).setOrigin(0.5),
-      number(valueX, fmt1(total), '#174d88'),
+      number(valueX, fmt1(total), palette.dark ? '#93c8ff' : '#174d88'),
       statInfoButton(scene, infoX, rowCenter, {
         title: label, value: fmt1(total), description: STAT_DESCRIPTION[s],
-        warning: lost > 0.01 ? `Разбитые кубы снизили стату на ${fmt1(lost)}.` : undefined,
-      }),
+        warning: lost > 0.01 ? `Разбитые кубы снизили характеристику на ${fmt1(lost)}.` : undefined,
+      }, palette.iconTone),
     ]);
     if (suffix) r.add([suffix, number(cubeX - 5, '(', palette.inkQuiet)]);
     c.add(r);
@@ -86,13 +88,13 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, charact
     {
       title: 'Выносливость', value: `${fmt1(st.maxStamina)} (${regen >= st.maxStamina ? 'вся за ход' : `+${fmt1(regen)}/ход`})`,
       description: `${COMBAT_STAT_DESCRIPTION.Stamina} В скобках указано, сколько восстанавливается за ход.`,
-      valueColor: st.maxStamina > 0 ? undefined : palette.lose,
+      danger: st.maxStamina <= 0,
     },
     { title: 'Мана', value: `${fmt1(st.maxMana)} на бой`, description: COMBAT_STAT_DESCRIPTION.Mana },
     { title: 'Броня режет', value: pct(st.armorAbsorb), description: COMBAT_STAT_DESCRIPTION.Armor },
   ];
   for (const info of combatStats) {
-    const { row, height } = combatStatRow(scene, y, w, info);
+    const { row, height } = combatStatRow(scene, y, w, info, surface);
     c.add(row);
     y += height;
   }
@@ -119,7 +121,7 @@ export function fillCharacterInfo(scene: Phaser.Scene, area: ScrollArea, charact
       ...(dmg ? { damage: dmg.damage, hits: dmg.hits, cooldown: a.cooldown } : { cost: `${a.manaCost} маны` }),
       ...(details.length ? { details: details.join(' · ') } : {}),
       ...(warn ? { warn } : {}),
-    });
+    }, surface);
     c.add(made.row);
     y += made.height + 4;
   });

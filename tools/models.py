@@ -17,7 +17,6 @@ WOOD = '#974f17'
 STEEL = '#f2f2f2'
 GOLD = '#f2b312'
 LEATHER = '#974f17'
-STRAP = '#6e3a12'
 
 AXES = {'+x': (1, 0, 0), '-x': (-1, 0, 0), '+y': (0, 1, 0), '-y': (0, -1, 0), '+z': (0, 0, 1), '-z': (0, 0, -1)}
 NAME = {v: k for k, v in AXES.items()}
@@ -90,6 +89,19 @@ def check(name, blocks):
 
 def column(y0, y1, z, color):
     return [c(y, z, color) for y in range(y0, y1 + 1)]
+
+
+def potion_bottle():
+    glass = '#ffffff'
+    blocks = [dict(C(0, 0, 0, glass), opacity=0.7)]
+    blocks.extend(dict(shape='cube', pos=[0, y, 0], rot=[0, 0, 0], tinted=True) for y in range(1, 4))
+    for x, z, inward in ((1, 0, '-x'), (-1, 0, '+x'), (0, 1, '-z'), (0, -1, '+z')):
+        blocks.extend((
+            dict(C(x, 0, z, glass), opacity=0.7),
+            dict(C(x, 1, z, glass), opacity=0.7),
+            dict(W(x, 2, z, '-y', inward, '#f2f2f2'), opacity=0.7),
+        ))
+    return check('potion bottle', blocks)
 
 
 # ───────────── оружие: [обычное, улучшенное, сияющее] ─────────────
@@ -195,29 +207,30 @@ def knife(level):
 # ───────────── сумки ─────────────
 
 def bag(width_x, height, depth, pocket_rows, side_pockets, pocket_cap=False):
-    """Короб со скошенным клапаном сверху, тёмным ремнём по центру, пряжкой и карманами."""
+    """Коричневый короб со скошенным клапаном, карманами и жёлтой пряжкой."""
     xs = range(-(width_x // 2), width_x // 2 + 1)
     blocks = []
     for x in xs:
         for y in range(height):
             for z in range(depth):
-                blocks.append(C(x, y, z, STRAP if x == 0 else LEATHER))
+                blocks.append(C(x, y, z, LEATHER))
         for z in range(depth - 1):
-            blocks.append(C(x, height, z, STRAP if x == 0 else LEATHER))
-        blocks.append(W(x, height, depth - 1, '-y', '-z', STRAP if x == 0 else LEATHER))  # клапан
+            blocks.append(C(x, height, z, LEATHER))
+        blocks.append(W(x, height, depth - 1, '-y', '-z', LEATHER))  # клапан
         for y in range(pocket_rows):
-            blocks.append(C(x, y, depth, GOLD if x == 0 and y == 0 else STRAP))  # передний карман с пряжкой
+            blocks.append(C(x, y, depth, GOLD if x == 0 and y == 0 else LEATHER))  # передний карман с пряжкой
     if pocket_cap:
-        blocks.append(C(0, pocket_rows, depth, STRAP))
+        blocks.append(C(0, pocket_rows, depth, LEATHER))
     for x in (xs[0] - 1, xs[-1] + 1):
         for z in side_pockets:
-            blocks.append(C(x, 0, z, STRAP))
+            blocks.append(C(x, 0, z, LEATHER))
     return blocks
 
 
 def pouch():
     blocks = bag(3, 1, 2, 0, [])
-    blocks.append(C(0, 0, 2, GOLD))  # пряжка
+    clasp = next(block for block in blocks if block['pos'] == [0, 0, 1])
+    clasp['color'] = GOLD
     return blocks
 
 

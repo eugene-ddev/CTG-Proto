@@ -10,6 +10,7 @@ import data from '../assets/models/blocks.json';
 import cubeAoUrl from '../assets/models/cube_ao.png?url';
 import cubeNormalUrl from '../assets/models/cube_normal.png?url';
 import wedgeNormalUrl from '../assets/models/wedge_normal.png?url';
+import wedgeAoUrl from '../assets/models/wedge_ao.png?url';
 
 interface MeshData { position: number[]; normal: number[]; uv: number[]; index: number[] }
 
@@ -62,27 +63,41 @@ export const BLOCK_EDGES: Record<'cube' | 'wedge', EdgesGeometry> = {
 };
 export const blockEdges = (shape: BlockShape) => (shape === 'cube' ? BLOCK_EDGES.cube : BLOCK_EDGES.wedge);
 
-let maps: { cubeNormal: Texture; cubeAo: Texture; wedgeNormal: Texture } | undefined;
+let maps: { cubeNormal: Texture; cubeAo: Texture; wedgeNormal: Texture; wedgeAo: Texture } | undefined;
 let loaded = 0;
+let mapsReady: Promise<void>;
 /** Сколько карт уже загружено: превью, нарисованные раньше, перерисовываются, когда число меняется. */
 export const blockMapsLoaded = () => loaded;
-/** Карты грузятся один раз при первом бое; до загрузки блоки рисуются без них. */
+/** Иконки запекаются после загрузки карт, чтобы первый кадр сразу попал в кэш. */
+export function prepareBlockMaps(): Promise<void> {
+  blockMaps();
+  return mapsReady;
+}
+
+/** Карты грузятся при первом обращении; до загрузки живые превью рисуются без них. */
 function blockMaps() {
   if (maps) return maps;
   const loader = new TextureLoader();
-  const load = (url: string, srgb: boolean) => {
-    const tex = loader.load(url, () => loaded++);
-    tex.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
+  const pending: Array<Promise<void>> = [];
+  const load = (url: string) => {
+    let done!: () => void;
+    pending.push(new Promise<void>((resolve) => { done = resolve; }));
+    const tex = loader.load(url, () => { loaded++; done(); }, undefined, done);
+    tex.colorSpace = NoColorSpace;
     tex.anisotropy = 4;
     return tex;
   };
-  maps = { cubeNormal: load(cubeNormalUrl, false), cubeAo: load(cubeAoUrl, false), wedgeNormal: load(wedgeNormalUrl, false) };
+  maps = {
+    cubeNormal: load(cubeNormalUrl), cubeAo: load(cubeAoUrl),
+    wedgeNormal: load(wedgeNormalUrl), wedgeAo: load(wedgeAoUrl),
+  };
+  mapsReady = Promise.all(pending).then(() => {});
   return maps;
 }
 
 /**
  * Цвета материалов клиента (Resources/Models/Materials, _BaseColor) вместо цветов прототипа:
- * стата → материал куба (Броня — Black, Сила — Red, Ловкость — Yellow, Интеллект — Blue, Выносливость — Green, Удача — Orange),
+ * характеристика → материал куба (Броня — Black, Сила — Red, Ловкость — Yellow, Интеллект — Blue, Выносливость — Green, Удача — Orange),
  * дерево и металл предметов → Brown и White. Остальные цвета (тёмное дерево, золото, стекло) — как в прототипе.
  */
 const UNITY_COLOR = new Map<number, number>([
@@ -120,7 +135,7 @@ function spotTexture(): CanvasTexture {
 
 /**
  * Материал блока как в клиенте (URP Lit, металличность 0):
- * куб — гладкость 0.7, нормали ×2, затенение по Cube_HeightMap; клин — гладкость 1, нормали ×1.
+ * куб — гладкость 0.7, нормали ×2; клин — гладкость 1, нормали ×1. У обеих деталей запечено затенение пазов.
  * Каждому блоку свой экземпляр — бой меняет цвет, свечение и прозрачность поблочно; шейдер общий.
  */
 export function blockMaterial(shape: BlockShape, color: number, opacity = 1, pattern?: 'spots'): MeshStandardMaterial {
@@ -133,7 +148,7 @@ export function blockMaterial(shape: BlockShape, color: number, opacity = 1, pat
     roughness: cube ? 0.3 : 0.12,
     normalMap: cube ? m.cubeNormal : m.wedgeNormal,
     map: pattern === 'spots' ? spotTexture() : null,
-    aoMap: cube ? m.cubeAo : null,
+    aoMap: cube ? m.cubeAo : m.wedgeAo,
     aoMapIntensity: 1,
     transparent: opacity < 1,
     opacity,

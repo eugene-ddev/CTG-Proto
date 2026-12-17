@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { simulationReportPath } from './reportPath';
 import { expect, it } from 'vitest';
 import { ARTIFACT_ITEMS, ARTIFACT_MANA_COST, ARTIFACT_RADII, ARTIFACT_TARGET_LIMITS, MAX_ARTIFACT_LEVEL, artifactCharges } from '../../src/data/artifacts';
 import { OPPONENTS, getBlueprint } from '../../src/data/catalog';
@@ -94,7 +95,7 @@ it('сравнивает артефакты, триггеры и новые сб
   const lines = [
     '# Артефакты в боях с ботами', '',
     `По ${trials.toLocaleString('ru-RU')} боёв на вариант. Варан и Лобстер, уровни оружия 1–3, первый ход поровну у обеих сторон. В каждом испытании совпадают зерно, противник и оружие.`, '',
-    'Игрок перекрашивает кубы основной статы в Интеллект на стоимость выбранного триггера. Для каждой цены контроль использует ту же раскладку и пустой слот. Тип для триггера — первая доступная стата из приоритета атаки бота, кроме Интеллекта.', '',
+    'Игрок перекрашивает кубы основной характеристики в Интеллект на стоимость выбранного триггера. Для каждой цены контроль использует ту же раскладку и пустой слот. Тип для триггера — первая доступная характеристика из приоритета атаки бота, кроме Интеллекта.', '',
     `Зеркало и Сердце получают ${levels.map((level) => artifactCharges('reflect', level)).join(' / ')} зарядов, Руна — ${levels.map((level) => artifactCharges('damageBoost', level)).join(' / ')}. Руна усиливает урон оружия по всем типам кубов. Стихии действуют в радиусе ${ARTIFACT_RADII.join(' / ')} от куба в фокусе атаки, до ${ARTIFACT_TARGET_LIMITS.join(' / ')} кубов, с параметрами оружейных эффектов. У ботов артефакты первого уровня.`, '',
     ...ARTIFACT_ITEMS.flatMap(({ name, artifact }) => {
       if (artifact?.kind !== 'inflict') return [];
@@ -119,5 +120,5 @@ it('сравнивает артефакты, триггеры и новые сб
     `Всего ${(trials * (variants.length + ARTIFACT_TRIGGERS.length + 2)).toLocaleString('ru-RU')} боёв. Руна первого уровня с триггером первого куба потратила все заряды в ${percent(variants.find((v) => v.item.itemLevel === 1 && v.item.artifact?.kind === 'damageBoost' && v.trigger === 'first')!.expired / trials)} боёв.`, '',
   ];
   console.log(lines.join('\n'));
-  writeFileSync('tools/sim/artifacts.md', lines.join('\n'));
+  writeFileSync(simulationReportPath('artifacts.md'), lines.join('\n'));
 });

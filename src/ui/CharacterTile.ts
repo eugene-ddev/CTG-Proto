@@ -6,7 +6,7 @@ import { panel } from './Panel';
 import { text } from './text';
 import { STAT_COLOR, WOOD_COLOR } from './theme';
 import { attachTooltip } from './Tooltip';
-import { VoxelView } from './VoxelView';
+import { voxelIcon } from './VoxelIcon';
 
 interface CharacterTileOpts {
   name: string;
@@ -30,7 +30,7 @@ export function characterTile(scene: Phaser.Scene, x: number, y: number, width: 
   if (opts.selected) row.add(scene.add.graphics()
     .lineStyle(horizontal ? 3 : 2, horizontal ? 0x4a2a12 : 0x805026)
     .strokeRoundedRect(1, 1, width - 2, h - 2, horizontal ? 8 : 7));
-  row.add(new VoxelView(scene, horizontal ? 44 : width / 2, 34, {
+  row.add(voxelIcon(scene, horizontal ? 44 : width / 2, 34, {
     blocks: opts.blocks, width: horizontal ? 70 : width - 16, height: horizontal ? 56 : 55,
     maxBlockPx: horizontal ? 9 : 10, yaw: opts.yaw,
     colorOf: (i) => skinColorOf(opts.blueprintId, opts.skinId, i) ?? STAT_COLOR[opts.blockStats[i]],

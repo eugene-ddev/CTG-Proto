@@ -86,7 +86,8 @@ export function addBattleTestCameraControls(scene: Phaser.Scene, view: BattleTes
   const release = (p: Phaser.Input.Pointer) => {
     if (!pointers.delete(p.id) || pointers.size || !dragging) return;
     dragging = false;
-    if (zone.getBounds().contains(p.x, p.y)) cursor('grab');
+    const world = scene.cameras.main.getWorldPoint(p.x, p.y);
+    if (zone.getBounds().contains(world.x, world.y)) cursor('grab');
     else if (zone.input) zone.input.cursor = 'grab';
     // Кнопка под отпущенным пальцем ещё видит флаг жеста.
     scene.time.delayedCall(0, () => { if (!dragging) setDragging(scene, false); });

@@ -53,10 +53,10 @@ describe('камни в ячейках оружия', () => {
   });
 });
 
-describe('эффекты камней: стата куба', () => {
+describe('эффекты камней: характеристика куба', () => {
   const stats: Stat[] = [...Array(13).fill('Strength'), ...Array(13).fill('Dexterity'), ...Array(12).fill('Stamina')];
   const me: FighterInput = { name: 'Я', blueprintId: 'bp-lobster', blockStats: stats, equipment: [null, null, null, null, null] };
-  it('яд снижает вклад куба в стату на 70% на три хода', () => {
+  it('яд снижает вклад куба в характеристику на 70% на три хода', () => {
     const b = createBattle(1, me, generateOpponent(1));
     const p = b.player;
     const str = p.stats.Strength;
@@ -72,7 +72,7 @@ describe('эффекты камней: стата куба', () => {
     expect(p.effects.some((e) => e.id === 'poison')).toBe(false);
     expect(p.stats.Strength).toBeCloseTo(str);
   });
-  it('лёд сохраняет стату куба; разбитый замёрзший куб теряет одно очко', () => {
+  it('лёд сохраняет характеристику куба; разбитый замёрзший куб теряет одно очко', () => {
     const b = createBattle(1, me, generateOpponent(1));
     const p = b.player;
     const dex = p.stats.Dexterity;
@@ -137,7 +137,7 @@ describe('эффекты камней: стата куба', () => {
 describe('камни в луте', () => {
   it('оружие побеждённого достаётся вместе с камнями', () => {
     const sword = { ...(getItem('rustySword') as EquipmentItem), itemLevel: 2, gemSlots: 1, gems: ['fireGem'] };
-    const loot = enemyLoot([sword, null], [], 0);
+    const loot = enemyLoot([sword, null], [], []);
     expect(loot[0]).toMatchObject({ itemId: 'rustySword', level: 2, cells: 1, gems: ['fireGem'] });
     expect((itemOf(loot[0]) as EquipmentItem).ability.effects).toEqual(['burn']);
   });

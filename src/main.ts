@@ -1,8 +1,10 @@
 import Phaser from 'phaser';
 import { loadFonts } from './ui/fonts';
 import { store } from './game/store';
-import { GAME_W, GAME_H, WOOD } from './ui/theme';
+import { ARENA_SKY_COLOR } from './ui/arenaFloor';
+import { GAME_W, GAME_H } from './ui/theme';
 import { BootScene } from './scenes/BootScene';
+import { ArenaEnvironmentScene } from './scenes/ArenaEnvironmentScene';
 import { LoginScene } from './scenes/LoginScene';
 import { MainMenuScene } from './scenes/MainMenuScene';
 import { InventoryScene } from './scenes/InventoryScene';
@@ -26,10 +28,10 @@ const game = new Phaser.Game({
   parent: 'app',
   width: GAME_W,
   height: GAME_H,
-  backgroundColor: WOOD.deep,
-  input: { activePointers: 2 },
+  backgroundColor: ARENA_SKY_COLOR.dark,
+  input: { activePointers: 2, touch: true },
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-  scene: [BootScene, LoginScene, MainMenuScene, InventoryScene, BlueprintsScene, CraftScene, CharactersScene, OpponentScene, RivalsScene, LeaderboardScene, BattleScene, new BattleScene(SCENE.battleTest), UiKitScene, ModelsScene, DebugScene], // Debug последней — рисуется поверх
+  scene: [BootScene, ArenaEnvironmentScene, LoginScene, MainMenuScene, InventoryScene, BlueprintsScene, CraftScene, CharactersScene, OpponentScene, RivalsScene, LeaderboardScene, BattleScene, new BattleScene(SCENE.battleTest), UiKitScene, ModelsScene, DebugScene], // Debug последней — рисуется поверх
 });
 
 setupViewport(game);
@@ -52,9 +54,6 @@ function showError(msg: string) {
 }
 window.addEventListener('error', (e) => showError(`${e.message}\n${(e.error as Error | undefined)?.stack ?? ''}`));
 window.addEventListener('unhandledrejection', (e) => showError(`${(e.reason as Error)?.message ?? e.reason}\n${(e.reason as Error)?.stack ?? ''}`));
-
-// разбитые кубы бойцов вне арены восстанавливаются со временем; при закрытой игре — догоняются при загрузке
-setInterval(() => store.online && store.act('tick'), 1000);
 
 // свёрнутая или закрываемая вкладка — отправить несохранённое на сервер сразу
 document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && void store.flush());

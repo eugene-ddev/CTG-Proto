@@ -153,7 +153,7 @@ export function damageNumber(scene: Phaser.Scene, x: number, y: number, dmg: num
   });
 }
 
-/** Крупная надпись над моделью: стата отключена порогом. */
+/** Крупная надпись над моделью: характеристика отключена порогом. */
 export function announceDisabledStat(scene: Phaser.Scene, x: number, stat: Stat, duration: number) {
   const hex = `#${STAT_COLOR[stat].toString(16).padStart(6, '0')}`;
   const box = scene.add.container(x, 246).setDepth(DEPTH.ui + 1);
