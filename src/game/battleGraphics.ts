@@ -17,7 +17,7 @@ export interface BattleGraphics {
 
 export const DEFAULT_BATTLE_GRAPHICS: Readonly<BattleGraphics> = {
   mode: '3d',
-  arenaTheme: 'dark',
+  arenaTheme: 'light',
   showTips: true,
   resolution: 100,
   shadows: true,

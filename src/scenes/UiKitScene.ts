@@ -730,7 +730,7 @@ export class UiKitScene extends BaseScene {
       let top = 8;
       for (const theme of ['dark', 'light'] as const) {
         const tip = arenaTipPanel(this, x, top, theme);
-        tip.show(arenaTip('lobby', 4));
+        tip.show(arenaTip('lobby', 0));
         const { height } = tip.root;
         const background = this.add.rectangle(x, top + height / 2, ARENA_TIP_WIDTH + 24, height + 8,
           theme === 'dark' ? 0x303134 : 0xc3c6c8);
