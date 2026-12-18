@@ -3,15 +3,16 @@ import { BLUEPRINTS, EFFECTS, ITEMS, START, blueprintCost, getBlueprint, getItem
 import { prepareModel, projectedExtent, projectModel } from '../../render/iso';
 
 describe('каталог', () => {
-  it('2 персонажа, 31 чертёж снаряжения и сумок, 1 камень, 3 зелья', () => {
-    expect(BLUEPRINTS.filter((b) => b.kind === 'character')).toHaveLength(2);
+  it('3 персонажа, 31 чертёж снаряжения и сумок, 1 камень, 3 зелья', () => {
+    expect(BLUEPRINTS.filter((b) => b.kind === 'character').map((bp) => bp.id)).toEqual(['bp-lobster', 'bp-waran', 'bp-gorilla']);
     expect(BLUEPRINTS.filter((b) => ['weapon', 'artifact', 'bag'].includes(b.kind))).toHaveLength(31);
     expect(BLUEPRINTS.filter((b) => b.kind === 'gem')).toHaveLength(1);
     expect(BLUEPRINTS.filter((b) => b.kind === 'potion')).toHaveLength(3);
   });
-  it('стоимость = число блоков: лобстер 38, варан 22, меч 8, рюкзак 27', () => {
+  it('стоимость = число блоков: лобстер 38, варан 22, горилла 42, меч 8, рюкзак 27', () => {
     expect(blueprintCost(getBlueprint('bp-lobster'))).toBe(38);
     expect(blueprintCost(getBlueprint('bp-waran'))).toBe(22);
+    expect(blueprintCost(getBlueprint('bp-gorilla'))).toBe(42);
     expect(blueprintCost(getBlueprint('bp-sword'))).toBe(8);
     expect(blueprintCost(getBlueprint('bp-rucksack'))).toBe(27);
     expect(blueprintCost(getBlueprint('bp-potion-vial'))).toBe(3);

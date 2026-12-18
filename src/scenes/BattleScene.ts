@@ -1,8 +1,9 @@
 import { editBattleTestFighter } from '../ui/BattleTestFighterEditor';
-import { EFFECT_STATUS, STUN_STATUS, battleCooldown, battleSlotDivider, battleTurnMarker, drawBattleStatus, drawBattleTargets, fighterHud, type StatusIcon } from '../ui/BattleHud';
+import { BATTLE_EQUIPMENT_SLOT_GAP, BATTLE_EQUIPMENT_SLOT_SIZE as SLOT_SIZE, EFFECT_STATUS, STUN_STATUS, battleCooldown, battleSlotDivider, battleTurnMarker, drawBattleStatus, drawBattleTargets, fighterHud, type StatusIcon } from '../ui/BattleHud';
 import { announceDisabledStat, battleFloat, burst, damageNumber, healNumber, splash } from '../ui/BattleEffects';
 import { battleMenuButton } from '../ui/IconControls';
 import { battleLog, battlePause } from '../ui/BattleDialogs';
+import { BATTLE_SPEED_INDICES, BATTLE_SPEED_PICKER_WIDTH, battleSpeedPicker, type BattleSpeedIndex } from '../ui/BattleSpeedPicker';
 import { PVP_LOSS_WARNING } from '../ui/PvpDialogs';
 import Phaser from 'phaser';
 import { BaseScene } from './BaseScene';
@@ -47,28 +48,27 @@ import { battleTestInput, loadBattleTestFighters, saveBattleTestFighters, type B
 import { battleGraphics, type ArenaTheme } from '../game/battleGraphics';
 
 /** Пауза между ходами, мс (TurnDelay клиента — 0.35 с; в прототипе медленнее, чтобы успеть рассмотреть). */
-const TURN_MS = [1500, 760];
+const TURN_MS = [1500, 760, 500];
 /** Длительность клипа удара, мс (в клиенте 1 с; в прототипе медленнее). Урон — в момент попадания (~0.58 клипа). */
-const ATTACK_MS = [1250, 640];
-const HIT_PATTERN_MS = [560, 400];
-/** Рассыпание проигравшего и пауза перед окном итога (×1, ×2). */
-const CRUMBLE_MS = [1500, 900];
-const RESULT_PAUSE_MS = [700, 400];
+const ATTACK_MS = [1250, 640, 420];
+const HIT_PATTERN_MS = [560, 400, 270];
+/** Рассыпание проигравшего и пауза перед окном итога. */
+const CRUMBLE_MS = [1500, 900, 600];
+const RESULT_PAUSE_MS = [700, 400, 270];
 /** Срабатывание артефакта, мс. */
-const ARTIFACT_MS = [466, 246];
-const ARTIFACT_CAST_MS = [540, 340];
-const TRANSFER_MS = { lifesteal: [330, 205], reflect: [560, 350] };
+const ARTIFACT_MS = [466, 246, 165];
+const ARTIFACT_CAST_MS = [540, 340, 225];
+const TRANSFER_MS = { lifesteal: [330, 205, 135], reflect: [560, 350, 235] };
 /** Уворот, мс (CharacterEvade — 0.83 с). */
-const EVADE_MS = [760, 400];
+const EVADE_MS = [760, 400, 270];
 /** Раскладка: слоты внизу по центру, лог слева снизу, полоски в шапке. */
-const SLOT_SIZE = 52;
 const SLOT_Y = SCREEN_CONTENT_BOTTOM - SLOT_SIZE / 2 - 8; // ореол выделения выступает за слот
-const SLOT_STEP = 60;
+const SLOT_STEP = SLOT_SIZE + BATTLE_EQUIPMENT_SLOT_GAP;
 const SLOT_GAP = 40;
 /** Пауза после пропущенного хода, мс — чтобы было видно, что боец стоит. */
-const SKIP_MS = [2000, 1000];
+const SKIP_MS = [2000, 1000, 670];
 /** Сколько держится надпись «ХАРАКТЕРИСТИКА ОТКЛЮЧЕНА», мс; следующий ход ждёт её. */
-const DISABLE_MS = [1600, 1000];
+const DISABLE_MS = [1600, 1000, 670];
 /** Ячейка лута и награды в окне итога. */
 const LOOT_CELL = 58;
 const LOOT_GAP = 8;
@@ -159,8 +159,8 @@ export class BattleScene extends BaseScene {
   private lines: string[] = [];
   private timer?: Phaser.Time.TimerEvent;
   private paused = false;
-  private speed = 0;
-  private speedBtn!: Button;
+  private speed: BattleSpeedIndex = 0;
+  private speedPicker!: ReturnType<typeof battleSpeedPicker>;
   /** Игрок сдался в окне итога, не тратя повторы. */
   private surrenderedRun = false;
   private ended = false;
@@ -238,7 +238,7 @@ export class BattleScene extends BaseScene {
     this.hitPatternUntil = 0;
     this.stunFx = undefined;
     this.resumedAt = -1;
-    this.speed = (this.registry.get('battle.speed') as number | undefined) ?? 0;
+    this.speed = BATTLE_SPEED_INDICES[this.registry.get('battle.speed') as number] ?? 0;
     this.outcome = undefined;
     this.surrenderedRun = false;
     if (this.tutorial) {
@@ -330,9 +330,8 @@ export class BattleScene extends BaseScene {
       return;
     }
 
-    // скорость боя — кнопкой справа внизу (над меткой DEBUG); то же переключается в меню паузы
-    this.speedBtn = new Button(this, GAME_W - 16 - 78, GAME_H - 72, '', { variant: 'beige', width: 156, height: 44, size: 18, onClick: () => this.toggleSpeed() });
-    this.speedBtn.setCaption(this.speedCaption());
+    this.speedPicker = battleSpeedPicker(this, GAME_W - 16 - BATTLE_SPEED_PICKER_WIDTH / 2, GAME_H - 72,
+      this.speed, (speed) => this.setSpeed(speed));
     if (this.tutorial) {
       new Button(this, GAME_W - 94, GAME_H - 128, 'К итогу боя', { variant: 'wood', width: 156, height: 44,
         onClick: () => { if (!this.dialogOpen && !this.ended) this.finishTutorialBattle(); } });
@@ -1060,15 +1059,10 @@ export class BattleScene extends BaseScene {
 
   // ───────────── пауза и конец ─────────────
 
-  private speedCaption() {
-    return `Скорость ×${this.speed + 1}`;
-  }
-
-  /** Скорость боя ×1 / ×2: действует со следующего хода, запоминается на следующие бои. */
-  private toggleSpeed() {
-    this.speed = 1 - this.speed;
-    this.registry.set('battle.speed', this.speed);
-    this.speedBtn.setCaption(this.speedCaption());
+  private setSpeed(speed: BattleSpeedIndex) {
+    this.speed = speed;
+    this.registry.set('battle.speed', speed);
+    this.speedPicker.setSelected(speed);
   }
 
   private showTutorialSkip() {
@@ -1193,8 +1187,8 @@ export class BattleScene extends BaseScene {
     this.paused = true;
     battlePause(this, {
       summary: `Ход ${this.b.turn} · seed ${this.b.seed}`,
-      speed: this.speedCaption(), onClose: () => this.resume(),
-      onSpeed: () => { this.toggleSpeed(); return this.speedCaption(); },
+      speed: this.speed, onClose: () => this.resume(),
+      onSpeed: (speed) => this.setSpeed(speed),
       onSurrender: () => {
         this.b.over = { winner: 'enemy', reason: 'death' };
         this.push('Ты сдался.');

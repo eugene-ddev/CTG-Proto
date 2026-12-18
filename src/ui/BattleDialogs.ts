@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { BATTLE_SPEED_INDICES, type BattleSpeedIndex } from './BattleSpeedPicker';
 import { Button } from './Button';
 import { Modal } from './Modal';
 import { ScrollArea } from './ScrollArea';
@@ -26,8 +27,8 @@ export function battleLog(scene: Phaser.Scene, lines: readonly string[], onClose
 
 interface PauseOpts {
   summary: string;
-  speed: string;
-  onSpeed: () => string;
+  speed: BattleSpeedIndex;
+  onSpeed?: (speed: BattleSpeedIndex) => void;
   onSurrender: () => void;
   onLeave: () => void;
   onClose?: () => void;
@@ -36,12 +37,17 @@ interface PauseOpts {
 export function battlePause(scene: Phaser.Scene, opts: PauseOpts) {
   const m = new Modal(scene, { title: 'Пауза', width: 440, height: 370, onClose: opts.onClose });
   const { content, innerW: w } = m.card;
-  const speed = new Button(scene, w / 2, 116, opts.speed, { variant: 'beige', width: w, height: 46, size: 20 });
-  speed.setOnClick(() => speed.setCaption(opts.onSpeed()));
+  let speed = opts.speed;
+  const speedButton = new Button(scene, w / 2, 116, `Скорость ×${speed + 1}`, { variant: 'beige', width: w, height: 46, size: 20 });
+  speedButton.setOnClick(() => {
+    speed = BATTLE_SPEED_INDICES[(speed + 1) % BATTLE_SPEED_INDICES.length];
+    speedButton.setCaption(`Скорость ×${speed + 1}`);
+    opts.onSpeed?.(speed);
+  });
   content.add([
     text(scene, w / 2, 0, opts.summary, { kind: 'mono', size: 13, color: COLOR.inkQuiet }).setOrigin(0.5, 0),
     new Button(scene, w / 2, 56, 'Продолжить', { width: w, height: 52, onClick: () => m.close() }),
-    speed,
+    speedButton,
     new Button(scene, w / 2, 172, 'Сдаться', {
       variant: 'danger', width: w, height: 46, size: 20,
       onClick: () => { m.destroy(); opts.onSurrender(); },

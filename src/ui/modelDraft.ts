@@ -1,10 +1,56 @@
-import type { BlockGeometry, BlockShape, Vec3 } from '../data/types';
+import type { BlockGeometry, BlockShape, CharacterBlueprintSlot, Vec3 } from '../data/types';
 import { eulerMatrix, mmul, quatMatrix, rx, ry } from '../render/iso';
 
 const AXES = [0, 1, 2] as const;
 export type ModelAxis = (typeof AXES)[number];
 const QUARTER_TURNS = [rx(90), ry(90), [[0, -1, 0], [1, 0, 0], [0, 0, 1]] as ReturnType<typeof rx>];
 const EPS = 1e-4;
+
+export type ModelSlot = CharacterBlueprintSlot & { type: 'Hand' | 'Artifact' };
+
+export interface ModelDraftData {
+  blocks: BlockGeometry[];
+  slots?: ModelSlot[];
+}
+
+function isVector(value: unknown, length: number): boolean {
+  return Array.isArray(value) && value.length === length && value.every(Number.isFinite);
+}
+
+function isModelPart(value: unknown): value is BlockGeometry {
+  if (!value || typeof value !== 'object') return false;
+  const b = value as Partial<BlockGeometry>;
+  return (b.shape === 'cube' || b.shape === 'triangle') && isVector(b.pos, 3) && isVector(b.rot, 3)
+    && (b.quat === undefined || isVector(b.quat, 4))
+    && (b.color === undefined || typeof b.color === 'string')
+    && (b.scale === undefined || (Number.isFinite(b.scale) && b.scale > 0))
+    && (b.opacity === undefined || (Number.isFinite(b.opacity) && b.opacity >= 0 && b.opacity <= 1));
+}
+
+export function isModelSlot(value: unknown): value is ModelSlot {
+  if (!value || typeof value !== 'object') return false;
+  const slot = value as Partial<ModelSlot>;
+  return (slot.type === 'Hand' || slot.type === 'Artifact') && isVector(slot.pos, 3)
+    && typeof slot.isLeftHand === 'boolean'
+    && (slot.scale === undefined || (Number.isFinite(slot.scale) && slot.scale > 0));
+}
+
+export function decodeModelDraft(raw: string): ModelDraftData | undefined {
+  const data: unknown = JSON.parse(raw);
+  if (Array.isArray(data)) return data.every(isModelPart) ? { blocks: data } : undefined;
+  if (!data || typeof data !== 'object') return;
+  const { blocks, slots } = data as Partial<ModelDraftData>;
+  if (Array.isArray(blocks) && blocks.every(isModelPart)) {
+    return { blocks, slots: Array.isArray(slots) && slots.every(isModelSlot) ? slots : undefined };
+  }
+}
+
+export function modelInputNumber(value: string): number | undefined {
+  const normalized = value.trim().replace(',', '.');
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) return;
+  const number = Number(normalized);
+  return Number.isFinite(number) ? number : undefined;
+}
 
 /** У нового сегмента целая грань обращена к детали, от которой ведётся сборка. */
 const SEGMENT_ROTATIONS: Record<string, Vec3> = {

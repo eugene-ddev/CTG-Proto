@@ -9,6 +9,9 @@ import { attachTooltip, type TooltipContent } from './Tooltip';
 const BAR_W = 250;
 const ICON = { w: 42, h: 24, gap: 6, y: 140 };
 
+export const BATTLE_EQUIPMENT_SLOT_SIZE = 52;
+export const BATTLE_EQUIPMENT_SLOT_GAP = 8;
+
 export const EFFECT_STATUS = {
   shield: { label: 'ЩИТ', color: 0x5f9fe8 },
   burn: { label: 'ГОР', color: 0xe8661a },

@@ -1,5 +1,5 @@
 import { CraftCubePanel } from '../ui/CraftCubePanel';
-import { CraftPreview } from '../ui/CraftPreview';
+import { craftBlockLook } from '../ui/CraftStage';
 import { craftResultModal } from '../ui/CraftResultModal';
 import { kitUpgradeButton, openUpgradeDialog, weaponUpgradeButton } from '../ui/EquipmentUpgrade';
 import { openGemPicker } from '../ui/GemPicker';
@@ -12,8 +12,9 @@ import { arenaFighterPicker } from '../ui/ArenaFighterPicker';
 import { arenaSeriesPicker } from '../ui/ArenaSeriesPicker';
 import { attackFocus } from '../ui/AttackFocus';
 import { battleLog, battlePause } from '../ui/BattleDialogs';
+import { battleSpeedPicker } from '../ui/BattleSpeedPicker';
 import { announceDisabledStat, burst, damageNumber, healNumber, splash } from '../ui/BattleEffects';
-import { STUN_STATUS, battleCooldown, battleTurnMarker, drawBattleStatus, drawBattleTargets, fighterHud } from '../ui/BattleHud';
+import { BATTLE_EQUIPMENT_SLOT_SIZE, STUN_STATUS, battleCooldown, battleTurnMarker, drawBattleStatus, drawBattleTargets, fighterHud } from '../ui/BattleHud';
 import { editBattleTestFighter } from '../ui/BattleTestFighterEditor';
 import { characterTile } from '../ui/CharacterTile';
 import { disassemblyDialog } from '../ui/DisassemblyDialog';
@@ -32,6 +33,7 @@ import { SCENE, type CharactersSceneData, type OpponentSceneData } from './keys'
 import { snapshotOf } from '../core/arena';
 import { bagSlots, characterStats, itemOf, moveConsumable } from '../core/character';
 import { DEFAULT_TARGET } from '../core/battle';
+import { frontier, seedBlock } from '../core/build';
 import { potionInCell } from '../core/arena';
 import { emptyCounts } from '../core/stats';
 import { cellInfo, JEWELER_ID, MAX_WEAPON_LEVEL } from '../core/upgrade';
@@ -81,6 +83,9 @@ import { withUpgrade } from '../ui/upgradeTip';
 import { weaponRow } from '../ui/WeaponRow';
 import { WOOD_TEX, type ButtonVariant } from '../ui/woodTextures';
 import { holdModelPlacement, modelView, playModelPlacement } from '../ui/modelView';
+import { isModelSlot } from '../ui/modelDraft';
+import { ModelSlotEditor } from '../ui/ModelSlotEditor';
+import { VoxelView } from '../ui/VoxelView';
 
 const WEAPON_ID = 'rustySword';
 const GEMS = ['fireGem', 'iceGem'];
@@ -693,8 +698,30 @@ export class UiKitScene extends BaseScene {
       y += height + 16;
     };
     section('Группы чертежей', 220, (card) => {
-      this.previewButton(card, 14, 'Группа топоров', () => this.blueprintGroups(false, list));
+      this.previewButton(card, 14, 'Персонажи и топоры', () => this.blueprintGroups(false, list));
       this.previewButton(card, 67, '20 чертежей', () => this.blueprintGroups(true, list));
+    });
+    section('Крепления модели', 556, (card) => {
+      const bp = getBlueprint('bp-waran');
+      if (bp.kind !== 'character') return;
+      const editorWidth = 290;
+      const previewWidth = card.innerW - editorWidth - 16;
+      let view: VoxelView | undefined;
+      const refresh = () => {
+        const yaw = view?.currentYaw ?? 270;
+        view?.destroy();
+        view = new VoxelView(this, editorWidth + 16 + previewWidth / 2, 179, {
+          ...editor.preview, blocks: bp.blocks, width: previewWidth, height: 350,
+          yaw, reserve: 0, neutral: true, showFront: true,
+        });
+        card.content.add(view);
+      };
+      const editor = new ModelSlotEditor(this, {
+        width: editorWidth, surface: card.surface, onChange: () => true, onPreview: refresh, onExport: () => {},
+      });
+      editor.setSlots(bp.slots.filter(isModelSlot), false);
+      card.content.add(editor);
+      refresh();
     });
     section('Боец в главном меню', 334, (card) => this.lobbyFighterExample(card));
     section('Первый вход', 216, (card) => {
@@ -741,7 +768,7 @@ export class UiKitScene extends BaseScene {
     });
     section('Подсказка во время боя', 378, (card) => {
       const x = card.innerW / 2;
-      const slotSize = 52;
+      const slotSize = BATTLE_EQUIPMENT_SLOT_SIZE;
       const sampleHeight = 152;
       const samples = [{ theme: 'dark', tipIndex: 5 }, { theme: 'light', tipIndex: 0 }] as const;
       samples.forEach(({ theme, tipIndex }, index) => {
@@ -787,10 +814,15 @@ export class UiKitScene extends BaseScene {
       cubes.setStocks({ inventory: [
         { uid: 'demo-steel', itemId: 'cube-steel', count: 8 },
         { uid: 'demo-wood', itemId: 'cube-wood', count: 3 },
-      ] }, { steel: 7, wood: 1 }, { placed: {} });
-      const preview = new CraftPreview(this, 0, card.innerW / 2 - 16).setX(card.innerW / 2 + 16);
-      preview.setItem(getItem(WEAPON_ID));
-      card.content.add([cubes, preview]);
+      ] }, { steel: 7, wood: 1 }, { placed: { wood: 1 } });
+      const { blocks } = getBlueprint('bp-sword');
+      const placed = new Set([seedBlock(blocks)]);
+      const open = new Set(frontier(blocks, placed));
+      const view = modelView(this, card.innerW * 3 / 4, 20, {
+        blocks, width: card.innerW / 2 - 16, height: 150,
+        lookOf: (i) => craftBlockLook(i, placed, open),
+      });
+      card.content.add([cubes, view]);
     });
     section('Чертежи и улучшение', 344, (card) => this.blueprints(card));
     section('Листание', 190, (card) => {
@@ -800,6 +832,12 @@ export class UiKitScene extends BaseScene {
     section('Выбор бойца', 318, (card) => this.characterTiles(card));
     section('Рюкзак персонажа', 356, (card) => this.bagExamples(card));
     section('Боевой HUD', 451, (card) => this.battleHud(card));
+    section('Скорость боя', 132, (card) => {
+      const picker = battleSpeedPicker(this, card.innerW / 2, BATTLE_EQUIPMENT_SLOT_SIZE / 2, 0, (speed) => {
+        picker.setSelected(speed);
+      });
+      card.content.add(picker.root);
+    });
     section('Победа', 315, (card) => this.resultExample(card, true));
     section('Поражение', 365, (card) => this.resultExample(card, false));
     section('Таблица лидеров', 255, (card) => this.rating(card), { transparent: true, aside: ' ' });
@@ -809,6 +847,7 @@ export class UiKitScene extends BaseScene {
 
   private blueprintGroups(long: boolean, background: ScrollArea) {
     const axe = blueprintGroup(getBlueprint('bp-axe'));
+    const characters = blueprintGroup(getBlueprint('bp-waran'));
     const group = long ? {
       ...axe,
       title: 'Оружие · 20 чертежей',
@@ -823,18 +862,19 @@ export class UiKitScene extends BaseScene {
     modal.add(scroll);
     const demo = new BlueprintList(scroll, {
       stateOf: (bp) => {
-        const index = group.blueprints.indexOf(bp);
-        return { locked: index > 0, affordable: true, prerequisite: index > 1 ? group.blueprints[index - 1] : undefined };
+        const chain = bp.kind === 'character' ? characters.blueprints : group.blueprints;
+        const index = chain.indexOf(bp);
+        return { locked: index > 0, affordable: true, prerequisite: index > 1 ? chain[index - 1] : undefined };
       },
       onSelect: () => {},
       surface: card.surface,
     });
     demo.show([
-      { id: 'preview-waran', title: 'Варан', blueprints: [getBlueprint('bp-waran')] },
+      characters,
       group,
       { id: 'preview-vial', title: 'Пузырек', blueprints: [getBlueprint('bp-potion-vial')] },
       { id: 'preview-rucksack', title: 'Рюкзак', blueprints: [getBlueprint('bp-rucksack')] },
-    ]);
+    ], long ? undefined : characters.id);
   }
 
   private lobbyFighterExample(card: Card) {
@@ -1100,8 +1140,8 @@ export class UiKitScene extends BaseScene {
     ]);
     const marker = battleTurnMarker(this, w / 2, 228, true);
     marker.setDepth(0);
-    const slot = new Slot(this, w / 2, 270, { size: 52, label: 'Л' });
-    slot.setContent(this.slotIcon(getItem(WEAPON_ID), 52));
+    const slot = new Slot(this, w / 2, 270, { size: BATTLE_EQUIPMENT_SLOT_SIZE, label: 'Л' });
+    slot.setContent(this.slotIcon(getItem(WEAPON_ID), BATTLE_EQUIPMENT_SLOT_SIZE));
     card.content.add([...Object.values(hud), marker, slot, battleCooldown(this, w / 2, 270).setText('2')]);
   }
 
@@ -1111,10 +1151,8 @@ export class UiKitScene extends BaseScene {
   }
 
   private showDemoPause() {
-    let speed = 1;
     battlePause(this, {
-      summary: 'Ход 3 · seed 1', speed: 'Скорость ×1',
-      onSpeed: () => { speed = speed === 1 ? 2 : 1; return `Скорость ×${speed}`; },
+      summary: 'Ход 3 · seed 1', speed: 0,
       onSurrender: () => this.battleResult(false), onLeave: () => {},
     });
   }

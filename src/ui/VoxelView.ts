@@ -32,11 +32,10 @@ export interface VoxelViewOpts {
   colorOf?: (index: number) => number | undefined;
   /** Процедурный узор на видимых гранях блоков. */
   pattern?: 'spots';
-  /** Как рисовать блок: обычный, силуэт (можно поставить), еле заметный контур (ещё нельзя), не рисовать. */
+  /** Вид блока: обычный, доступный для установки, полупрозрачный, разбитый или скрытый. */
   lookOf?: (index: number) => BlockLook;
   /** Цвет подсветки пустых мест (ghost); по умолчанию GHOST_ACCENT. */
   ghostColor?: (index: number) => number;
-  faintOutline?: { color: number; opacity: number };
   /** Блок, который сейчас восстанавливается: обводка и кольцо прогресса 0..1 над ним. */
   focusBlock?: () => { index: number; progress: number } | null;
   /** Бесцветная модель — так выглядят все чертежи. Стекло остаётся полупрозрачным. */
@@ -45,6 +44,8 @@ export interface VoxelViewOpts {
   slots?: CharacterBlueprintSlot[];
   /** Рисовать маркеры пустых слотов (по умолчанию да). */
   slotMarkers?: boolean;
+  /** Маркер выделенной точки остаётся видимым поверх надетого образца. */
+  selectedSlot?: number;
   /** Модели предметов по слотам (null — пусто). Если задано, модель вписывается в рамку с запасом под оружие. */
   equipped?: Array<ItemModel | null>;
   /** Эталонное снаряжение для масштаба превью с подставкой. В кадре рисуется equipped. */
@@ -739,7 +740,7 @@ export class VoxelView extends Phaser.GameObjects.Container {
       if (mode === 'faint') {
         // недостроенная часть: чуть видна, чтобы угадывалась вся фигура; не нажимается
         g.fillStyle(shade(GHOST_BLOCK, f.light), 0.05 * alpha).fillPoints(pts, true);
-        g.lineStyle(1, this.opts.faintOutline?.color ?? GHOST_BLOCK, (this.opts.faintOutline?.opacity ?? 0.13) * alpha).strokePoints(pts, true);
+        g.lineStyle(1, GHOST_BLOCK, 0.13 * alpha).strokePoints(pts, true);
       } else if (mode === 'broken') {
         // разбитый куб в бою: цвет характеристики, полупрозрачный, с заметным контуром
         g.fillStyle(shade(base, f.light), 0.22 * alpha).fillPoints(pts, true);
@@ -1070,19 +1071,21 @@ export class VoxelView extends Phaser.GameObjects.Container {
   private drawSlots() {
     const pivot = this.effPivot();
     // маркеры пересоздаются, только если что-то сдвинулось — redraw идёт каждый кадр
-    const key = `${this.yaw}|${pivot.join()}|${this.px}|${(this.opts.equipped ?? []).map((e) => (e ? 1 : 0)).join('')}|${this.opts.slotMarkers}`;
+    const key = `${this.yaw}|${pivot.join()}|${this.px}|${(this.opts.equipped ?? []).map((e) => (e ? 1 : 0)).join('')}|${this.opts.slotMarkers}|${this.opts.selectedSlot}`;
     if (key === this.markersKey) return;
     this.markersKey = key;
     this.markers.removeAll(true);
     if (this.opts.slotMarkers === false) return;
     for (const [k, s] of (this.opts.slots ?? []).entries()) {
-      if (this.opts.equipped?.[k]) continue; // занятый слот показывает сам предмет
+      const selected = this.opts.selectedSlot === k;
+      if (this.opts.equipped?.[k] && !selected) continue;
       const p = projectPoint(s.pos, this.yaw, pivot);
       const x = p.x * this.px;
       const y = p.y * this.px + this.offsetY;
       const hand = s.type === 'Hand';
       const g = this.scene.add.graphics();
       const color = hand ? COLOR.highlight : COLOR.mana;
+      if (selected) g.lineStyle(2, 0xffffff, 0.9).strokeCircle(x, y, 13);
       g.fillStyle(color, 0.95).lineStyle(2, 0x2b1a0a, 0.8);
       if (hand) g.fillPoints([new Phaser.Math.Vector2(x, y - 9), new Phaser.Math.Vector2(x + 9, y), new Phaser.Math.Vector2(x, y + 9), new Phaser.Math.Vector2(x - 9, y)], true).strokePoints([new Phaser.Math.Vector2(x, y - 9), new Phaser.Math.Vector2(x + 9, y), new Phaser.Math.Vector2(x, y + 9), new Phaser.Math.Vector2(x - 9, y)], true);
       else g.fillCircle(x, y, 8).strokeCircle(x, y, 8);

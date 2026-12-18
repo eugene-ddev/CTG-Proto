@@ -114,11 +114,13 @@ describe('генерация ботов', () => {
     expect(c.Strength).toBeGreaterThan(0);
   });
 
-  it('бот той же категории, что боец игрока: лобстер против лобстера, варан против варана', () => {
+  it('Варан в первой категории, Лобстер и Горилла в третьей', () => {
+    const categoryThree = new Set<string>();
     for (let seed = 1; seed < 50; seed++) {
-      expect(generateOpponent(seed, { category: 3 }).blueprintId).toBe('bp-lobster');
+      categoryThree.add(generateOpponent(seed * 2654435, { category: 3 }).blueprintId);
       expect(generateOpponent(seed, { category: 1 }).blueprintId).toBe('bp-waran');
     }
+    expect(categoryThree).toEqual(new Set(['bp-lobster', 'bp-gorilla']));
     expect(blueprintsOfCategory(2).length).toBeGreaterThan(0); // нет такой — ближайшая
   });
 });

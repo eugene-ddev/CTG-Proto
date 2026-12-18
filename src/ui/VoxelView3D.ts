@@ -112,10 +112,6 @@ export class VoxelView3D extends Phaser.GameObjects.Container {
     const fit = fitModel(opts);
     this.px = fit.px;
     this.pivot = fit.pivot;
-    if (opts.faintOutline) {
-      this.thinFaint.color.set(opts.faintOutline.color);
-      this.thinFaint.opacity = opts.faintOutline.opacity;
-    }
     const disk = opts.pedestal ? pedestalExtent(opts.blocks, fit) : undefined;
     const gear = fit.gearExtent;
     this.rw = 2 * Math.ceil(Math.max(opts.width / 2, disk?.halfWidth ?? 0, gear?.halfWidth ?? 0) + MARGIN);

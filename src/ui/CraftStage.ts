@@ -8,7 +8,7 @@ import { holdModelPlacement, modelView, playModelPlacement, type ModelView } fro
 import { text } from './text';
 import { ARENA_FOREGROUND, SCREEN_CONTENT_BOTTOM } from './theme';
 import { uiIcon } from './UiIcon';
-import { DRAG_DEG_PER_PX, DRAG_THRESHOLD, fitModel, pedestalExtent, type VoxelViewOpts } from './VoxelView';
+import { DRAG_DEG_PER_PX, DRAG_THRESHOLD, fitModel, pedestalExtent, type BlockLook, type VoxelViewOpts } from './VoxelView';
 
 const CENTER_Y = 360;
 const MODEL_Y = 56;
@@ -20,6 +20,10 @@ const ZOOM_MIN = 0.65;
 const ZOOM_MAX = 1.55;
 const ROTATE_BUTTON_SIZE = 52;
 export const CRAFT_STAGE_MARGIN = 28;
+
+export function craftBlockLook(index: number, placed: ReadonlySet<number>, open: ReadonlySet<number>): BlockLook {
+  return placed.has(index) ? 'solid' : open.has(index) ? 'ghost' : 'hidden';
+}
 
 interface PointerStart {
   pointer: Phaser.Input.Pointer;
@@ -55,8 +59,7 @@ export class CraftStage {
     onPress?: (i: number) => (() => void) | undefined) {
     this.layout = { left: 0, width };
     const theme = battleGraphics().arenaTheme;
-    const faintOutline = theme === 'light' ? { color: 0x68513a, opacity: 0.4 } : { color: 0xe6c799, opacity: 0.25 };
-    const viewOpts = { ...opts, pedestal: true, faintOutline };
+    const viewOpts = { ...opts, pedestal: true };
     this.disk = pedestalExtent(opts.blocks, fitModel(viewOpts));
     this.modelTop = Math.min(-opts.height / 2, this.disk.top);
     this.root = scene.add.container(width / 2, CENTER_Y);

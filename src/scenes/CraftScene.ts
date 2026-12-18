@@ -18,9 +18,8 @@ import { cellCounts, editChanges, editCost, editDelta, editLocked, editRecipe, r
 import { itemCount, type CharacterState } from '../core/state';
 import { applyTarget, targetFit, targetLabel } from '../core/craftTarget';
 import { Button } from '../ui/Button';
-import { CraftPreview } from '../ui/CraftPreview';
 import { craftResultModal } from '../ui/CraftResultModal';
-import { CRAFT_STAGE_MARGIN, CraftStage } from '../ui/CraftStage';
+import { CRAFT_STAGE_MARGIN, CraftStage, craftBlockLook } from '../ui/CraftStage';
 import type { CraftCubeOption } from '../ui/CraftCubePanel';
 import { Modal } from '../ui/Modal';
 import { Card, dottedLine, panelHitArea } from '../ui/Panel';
@@ -55,7 +54,6 @@ export class CraftScene extends BaseScene {
   private open = new Set<number>();
   private variant?: BlueprintVariant;
   private activeCube: CubeType | null = null;
-  private itemPreview?: CraftPreview;
   private counts?: StatCounts;
   private assigned = new Map<number, Stat>();
   private allocator?: StatAllocator;
@@ -105,7 +103,6 @@ export class CraftScene extends BaseScene {
     this.allocator = undefined;
     this.variant = undefined;
     this.activeCube = null;
-    this.itemPreview = undefined;
     this.variantText = undefined;
     this.counts = undefined;
     this.editChar = undefined;
@@ -144,10 +141,9 @@ export class CraftScene extends BaseScene {
     return this.stage?.view;
   }
 
-  /** Поставлен — обычный, доступен — силуэт, остальное — еле заметный контур конечной фигуры. */
   private lookOf = (i: number): BlockLook => {
     if (this.editChar) return this.cells[i] && !this.locked.has(i) ? 'solid' : 'ghost';
-    return this.placed.has(i) ? 'solid' : this.open.has(i) ? 'ghost' : 'faint';
+    return craftBlockLook(i, this.placed, this.open);
   };
 
   private updateOpen() {
@@ -319,17 +315,12 @@ export class CraftScene extends BaseScene {
       });
       c.add(this.allocator);
       y += 8 + 22 + 6 * 32 + 4;
-    } else {
-      this.itemPreview = new CraftPreview(this, y, w);
-      c.add(this.itemPreview);
-      y += this.itemPreview.height + 16;
-      if ('variants' in bp) {
-        this.variantText = text(this, 0, y, '', { size: 13, color: this.screenPalette.ink, wrap: w });
-        this.variantText.setLineSpacing(2);
-        c.add(this.variantText);
-        y += 68;
-      }
-      this.updateItemPreview(bp);
+    } else if ('variants' in bp) {
+      this.variantText = text(this, 0, y, '', { size: 13, color: this.screenPalette.ink, wrap: w });
+      this.variantText.setLineSpacing(2);
+      this.updateVariantText();
+      c.add(this.variantText);
+      y += 68;
     }
 
     c.add(dottedLine(this, 0, y, w, this.screenPalette.divider));
@@ -360,9 +351,7 @@ export class CraftScene extends BaseScene {
     }
   }
 
-  private updateItemPreview(bp: Blueprint) {
-    const result = craftResult(bp, this.variant?.key);
-    if (result?.kind === 'item') this.itemPreview?.setItem(itemOf(result));
+  private updateVariantText() {
     if (this.variant) this.variantText?.setText(`${getItem(this.variant.itemId).name}. ${variantDescription(this.variant)}`);
   }
 
@@ -381,7 +370,7 @@ export class CraftScene extends BaseScene {
     if (v !== this.variant) {
       this.variant = v;
       this.registry.set(VARIANT_KEY(bp.id), v.key);
-      this.updateItemPreview(bp);
+      this.updateVariantText();
     }
     this.selectCube(ingredient);
     this.refresh();

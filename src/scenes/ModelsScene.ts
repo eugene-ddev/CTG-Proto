@@ -6,20 +6,26 @@ import { SCENE } from './keys';
 import { isUnlocked } from '../core/craft';
 import { browserStorage } from '../core/save';
 import { BLUEPRINT_KIND_LABEL, ROTATION_BLUEPRINTS, blueprintCost, getItem, itemModel } from '../data/catalog';
+import { GORILLA_BLOCKS } from '../data/gorilla';
 import type { BlockGeometry, Blueprint, BlueprintKind, Vec3 } from '../data/types';
 import { artifactUpgradeText, STAT_LABEL } from '../data/labels';
 import { weaponLevelName } from '../data/weaponLooks';
 import { store } from '../game/store';
 import { Button } from '../ui/Button';
-import { adjacentPart, rotateModelPart, type ModelAxis } from '../ui/modelDraft';
+import { ELEPHANT_BLOCKS } from '../ui/elephantModel';
+import { adjacentPart, decodeModelDraft, isModelSlot, rotateModelPart, type ModelAxis, type ModelSlot } from '../ui/modelDraft';
+import { ModelSlotEditor } from '../ui/ModelSlotEditor';
 import { Card, dottedLine } from '../ui/Panel';
 import { text } from '../ui/text';
+import { isTyping } from '../ui/TextField';
 import { SCREEN_CONTENT_BOTTOM, STAT_COLOR } from '../ui/theme';
 import { VoxelView } from '../ui/VoxelView';
 
 const LEVELS = [1, 2, 3];
 const DRAFT_PREFIX = 'ctg-model-draft:';
-const CUSTOM_DRAFT = 'custom';
+const CUSTOM_DRAFT = { key: 'custom', name: 'Своя модель', blocks: [] };
+const GORILLA_DRAFT = { key: 'gorilla', name: 'Черновик гориллы', blocks: GORILLA_BLOCKS, yaw: 270 };
+const ELEPHANT_DRAFT = { key: 'elephant', name: 'Слон', blocks: ELEPHANT_BLOCKS, yaw: 270 };
 const TOOL_LABEL = { select: 'Выбрать деталь', cube: 'Куб', triangle: 'Сегмент' };
 const PANEL_Y = 150;
 const PANEL_H = SCREEN_CONTENT_BOTTOM - PANEL_Y;
@@ -29,19 +35,10 @@ interface ModelDraft {
   key: string;
   name: string;
   blocks: BlockGeometry[];
+  slots: ModelSlot[];
   undo: BlockGeometry[][];
+  standalone: boolean;
   saved?: boolean;
-}
-
-function isModelPart(value: unknown): value is BlockGeometry {
-  if (!value || typeof value !== 'object') return false;
-  const b = value as Partial<BlockGeometry>;
-  const vector = (v: unknown, length: number) => Array.isArray(v) && v.length === length && v.every(Number.isFinite);
-  return (b.shape === 'cube' || b.shape === 'triangle') && vector(b.pos, 3) && vector(b.rot, 3)
-    && (b.quat === undefined || vector(b.quat, 4))
-    && (b.color === undefined || typeof b.color === 'string')
-    && (b.scale === undefined || (Number.isFinite(b.scale) && b.scale > 0))
-    && (b.opacity === undefined || (Number.isFinite(b.opacity) && b.opacity >= 0 && b.opacity <= 1));
 }
 
 /** Собранный боец игрока по этому чертежу — его кубы показывают настоящую раскраску по характеристикам. */
@@ -73,6 +70,9 @@ export class ModelsScene extends BaseScene {
   private inspectPane!: Phaser.GameObjects.Container;
   private editorPane!: Phaser.GameObjects.Container;
   private editBtn!: Button;
+  private slotEditor!: ModelSlotEditor;
+  private slotEditBtn!: Button;
+  private editingSlots = false;
   private draftTitle!: Phaser.GameObjects.Text;
   private editHint!: Phaser.GameObjects.Text;
   private partInfo!: Phaser.GameObjects.Text;
@@ -97,6 +97,7 @@ export class ModelsScene extends BaseScene {
     this.rows.clear();
     this.view = undefined;
     this.draft = undefined;
+    this.editingSlots = false;
 
     // тип чертежа (2 ряда по 3) и список чертежей этого типа
     this.list = new Card(this, 40, PANEL_Y, 300, PANEL_H, { title: 'Чертежи', transparent: true });
@@ -111,9 +112,11 @@ export class ModelsScene extends BaseScene {
     });
     this.listRows = this.add.container(0, 60);
     this.list.content.add(this.listRows);
-    this.list.content.add(new Button(this, this.list.innerW / 2, this.list.innerH - 22, 'Своя модель', {
-      variant: 'beige', width: this.list.innerW, height: 40, onClick: () => this.openDraft(true),
-    }));
+    this.list.content.add([GORILLA_DRAFT, ELEPHANT_DRAFT, CUSTOM_DRAFT].map((seed, index, drafts) =>
+      new Button(this, this.list.innerW / 2, this.list.innerH - 22 - (drafts.length - index - 1) * 48, seed.name, {
+        variant: 'beige', width: this.list.innerW, height: 40, onClick: () => this.openDraft(seed),
+      }),
+    ));
 
     // сама модель
     this.viewCard = new Card(this, 360, PANEL_Y, 560, PANEL_H, { transparent: true });
@@ -141,15 +144,30 @@ export class ModelsScene extends BaseScene {
     this.hoverInfo.setLineSpacing(3);
     this.inspectPane.add(this.hoverInfo);
     this.createEditor(side);
-    this.editBtn = new Button(this, side.innerW / 2, side.innerH - 22, '', {
-      width: side.innerW, height: 40, onClick: () => {
+    this.slotEditor = new ModelSlotEditor(this, {
+      width: side.innerW, surface: this.contentSurface,
+      onChange: (slots) => {
+        if (!this.draft) return false;
+        this.draft.slots = slots;
+        return this.saveDraft(this.draft);
+      },
+      onPreview: () => this.show(this.yaw()),
+      onExport: () => this.exportDraft(),
+    });
+    const half = (side.innerW - 8) / 2;
+    this.editBtn = new Button(this, half / 2, side.innerH - 22, '', {
+      width: half, height: 40, onClick: () => {
         if (this.draft) {
           this.draft = undefined;
+          this.editingSlots = false;
           this.show(this.yaw());
-        } else this.openDraft(false);
+        } else this.openDraft();
       },
     });
-    side.content.add(this.editBtn);
+    this.slotEditBtn = new Button(this, side.innerW - half / 2, side.innerH - 22, 'Крепления', {
+      variant: 'beige', width: half, height: 40, onClick: () => this.toggleSlotEditor(),
+    });
+    side.content.add([this.slotEditor, this.editBtn, this.slotEditBtn]);
 
     this.input.keyboard?.on('keydown-LEFT', () => this.rotate(-1));
     this.input.keyboard?.on('keydown-Q', () => this.rotate(-1));
@@ -184,6 +202,7 @@ export class ModelsScene extends BaseScene {
     this.level = 1;
     this.variant = 0;
     this.draft = undefined;
+    this.editingSlots = false;
     this.show(0);
   }
 
@@ -216,37 +235,45 @@ export class ModelsScene extends BaseScene {
     this.view = undefined;
     this.blocks = this.draft?.blocks ?? this.modelBlocks();
     this.inspectPane.setVisible(!this.draft);
-    this.editorPane.setVisible(!!this.draft);
+    this.editorPane.setVisible(!!this.draft && !this.editingSlots);
+    this.slotEditor.setVisible(this.editingSlots);
     this.editBtn.setCaption(this.draft ? 'К просмотру' : 'Редактировать');
+    this.slotEditBtn.setCaption(this.editingSlots ? 'К деталям' : 'Крепления')
+      .setEnabled(isChar || !!this.draft?.standalone);
     this.yawText.setText(`${yaw}°`);
-    this.startPart.setVisible(!!this.draft && !this.blocks.length);
+    this.startPart.setVisible(!!this.draft && !this.editingSlots && !this.blocks.length);
     this.drawChips();
-    if (this.draft) this.refreshEditor();
+    if (this.draft && !this.editingSlots) this.refreshEditor();
     if (!this.blocks.length) return;
 
     const colored = !!this.draft || this.colored();
     const shape = this.tool === 'select' ? undefined : this.tool;
+    const equipment = this.editingSlots ? this.slotEditor.preview : undefined;
     const view = new VoxelView(this, this.viewCard.innerW / 2, (this.viewCard.innerH - 50) / 2 + 10, {
       blocks: this.blocks,
       width: this.viewCard.innerW - 20,
       height: this.viewCard.innerH - 90,
-      slots: !this.draft && isChar ? bp.slots.filter((s) => s.type === 'Hand') : undefined,
+      slots: equipment?.slots ?? (!this.draft && isChar ? bp.slots : undefined),
+      equipped: equipment?.equipped,
+      selectedSlot: equipment?.selectedSlot,
+      reserve: equipment ? 0 : undefined,
+      showFront: this.editingSlots,
       colorOf: !this.draft && colored ? this.colorOf() : undefined,
       neutral: !colored,
       interactive: true,
       maxBlockPx: this.draft ? 60 : 46,
       yaw,
-      outlineOf: this.draft ? (i) => i === this.selected ? 0x1675ae : undefined : undefined,
-      faceHoverColor: this.draft && shape
+      outlineOf: this.draft && !this.editingSlots ? (i) => i === this.selected ? 0x1675ae : undefined : undefined,
+      faceHoverColor: this.draft && !this.editingSlots && shape
         ? (i, normal) => adjacentPart(this.blocks, i, normal, shape) ? 0x25803b : 0xbc4738
         : undefined,
     });
     this.view = view;
-    view.setSlotsVisible(this.slotsVisible);
+    view.setSlotsVisible(this.editingSlots || this.slotsVisible);
     view.on('rotationend', () => this.yawText.setText(`${this.yaw()}°`));
     this.viewCard.content.addAt(view, 0);
     if (this.draft) {
-      view.on('blockclick', (i: number, normal: Vec3) => this.editPart(i, normal));
+      if (!this.editingSlots) view.on('blockclick', (i: number, normal: Vec3) => this.editPart(i, normal));
       return;
     }
 
@@ -280,7 +307,7 @@ export class ModelsScene extends BaseScene {
   private drawChips() {
     const bp = this.current;
     this.chips.removeAll(true);
-    if (this.draft?.key === CUSTOM_DRAFT) return;
+    if (this.draft?.standalone) return;
     const leveled = bp.kind === 'weapon' || bp.kind === 'artifact';
     const labels = leveled ? LEVELS.map((l) => `УР. ${l}`) : bp.kind === 'potion' || bp.kind === 'gem' ? bp.variants.map((v) => v.label.toUpperCase()) : [];
     if (labels.length < 2) return;
@@ -289,7 +316,7 @@ export class ModelsScene extends BaseScene {
       const chip = textTab(this, 0, 0, label, 15, () => {
         if (leveled) this.level = i + 1;
         else this.variant = i;
-        if (this.draft) this.openDraft(false);
+        if (this.draft) this.openDraft();
         else this.show(this.yaw());
       }, this.contentSurface);
       selectTextTab(chip, i === active, this.contentSurface);
@@ -343,35 +370,47 @@ export class ModelsScene extends BaseScene {
     this.exportBtn = button(w - half / 2, 335, half, 'Скачать JSON', () => this.exportDraft());
   }
 
-  private openDraft(custom: boolean) {
+  private openDraft(seed?: { key: string; name: string; blocks: BlockGeometry[]; yaw?: number }) {
     const { id, name, kind } = this.current;
-    const key = custom ? CUSTOM_DRAFT : `${id}:${this.level}:${this.variant}`;
-    const yaw = custom && this.draft?.key !== key ? 0 : this.yaw();
-    if (!this.drafts.has(key)) {
-      const draftName = custom ? 'Своя модель' : kind === 'weapon' ? weaponLevelName(name, this.level) : name;
-      const colorOf = this.colorOf();
+    const key = seed?.key ?? `${id}:${this.level}:${this.variant}`;
+    const yaw = seed && this.draft?.key !== key ? seed.yaw ?? 0 : this.yaw();
+    let draft = this.drafts.get(key);
+    if (!draft) {
+      const draftName = seed?.name ?? (kind === 'weapon' ? weaponLevelName(name, this.level) : name);
+      const colorOf = seed ? undefined : this.colorOf();
       const saved = this.loadDraft(key);
-      const blocks = saved ?? (custom ? [] : this.modelBlocks().map((block, i) => {
+      const blocks = saved?.blocks ?? (seed?.blocks ?? this.modelBlocks()).map((block, i) => {
         const color = colorOf?.(i);
         return color === undefined ? { ...block } : { ...block, color: `#${color.toString(16).padStart(6, '0')}` };
-      }));
-      this.drafts.set(key, { key, name: draftName, blocks, undo: [] });
+      });
+      const slots = saved?.slots ?? (!seed && this.current.kind === 'character'
+        ? this.current.slots.filter(isModelSlot).map((slot) => ({ ...slot, pos: [...slot.pos] as Vec3 }))
+        : []);
+      draft = { key, name: draftName, blocks, slots, undo: [], standalone: !!seed };
+      this.drafts.set(key, draft);
     }
-    this.draft = this.drafts.get(key);
-    this.tool = custom ? 'cube' : 'select';
+    this.draft = draft;
+    this.editingSlots = false;
+    this.tool = seed === CUSTOM_DRAFT ? 'cube' : 'select';
     this.selected = undefined;
     this.show(yaw);
   }
 
-  private loadDraft(key: string): BlockGeometry[] | undefined {
+  private loadDraft(key: string) {
     try {
       const raw = this.storage?.getItem(DRAFT_PREFIX + key);
-      if (!raw) return;
-      const data: unknown = JSON.parse(raw);
-      if (Array.isArray(data) && data.every(isModelPart)) return data;
+      if (raw) return decodeModelDraft(raw);
     } catch {
       // Повреждённый или недоступный черновик открывается с исходной геометрией.
     }
+  }
+
+  private toggleSlotEditor() {
+    if (!this.draft) this.openDraft();
+    if (!this.draft) return;
+    this.editingSlots = !this.editingSlots;
+    if (this.editingSlots) this.slotEditor.setSlots(this.draft.slots, !!this.draft.blocks.length);
+    this.show(this.yaw());
   }
 
   private setTool(tool: ModelTool) {
@@ -454,18 +493,19 @@ export class ModelsScene extends BaseScene {
   private saveDraft(draft: ModelDraft) {
     draft.saved = false;
     try {
-      if (!this.storage) return;
-      this.storage.setItem(DRAFT_PREFIX + draft.key, JSON.stringify(draft.blocks));
+      if (!this.storage) return false;
+      this.storage.setItem(DRAFT_PREFIX + draft.key, JSON.stringify({ blocks: draft.blocks, slots: draft.slots }));
       draft.saved = true;
     } catch {
       // Черновик остаётся в памяти и доступен для экспорта.
     }
+    return draft.saved;
   }
 
   private exportDraft() {
     if (!this.draft?.blocks.length) return;
-    const { key, blocks } = this.draft;
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ blocks }, null, 2)], { type: 'application/json' }));
+    const { key, blocks, slots } = this.draft;
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ blocks, slots }, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `${key.replaceAll(':', '-')}.json`;
@@ -478,6 +518,7 @@ export class ModelsScene extends BaseScene {
   }
 
   private rotate(step: number) {
+    if (isTyping(this)) return;
     const yaw = (this.yaw() + step * 90 + 360) % 360;
     this.view?.rotateBy(step);
     this.yawText.setText(`${yaw}°`);

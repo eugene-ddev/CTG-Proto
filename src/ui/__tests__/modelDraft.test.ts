@@ -1,11 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import type { BlockGeometry, Vec3 } from '../../data/types';
 import { eulerMatrix, mmul, prepareModel, rx, ry } from '../../render/iso';
-import { adjacentPart, rotateModelPart } from '../modelDraft';
+import { adjacentPart, decodeModelDraft, modelInputNumber, rotateModelPart, type ModelSlot } from '../modelDraft';
 
 const cube: BlockGeometry = { shape: 'cube', pos: [1, 2, 3], rot: [0, 0, 0] };
 
 describe('редактор модели', () => {
+  it('читает черновики без точек и сохраняет координаты, зеркальность и масштаб', () => {
+    const slots: ModelSlot[] = [
+      { type: 'Hand', pos: [-2.5, 0, 1.75], isLeftHand: true, scale: 0.65 },
+      { type: 'Artifact', pos: [0, 4.5, -1.25], isLeftHand: false, scale: 1.1 },
+    ];
+    expect(decodeModelDraft(JSON.stringify([cube]))).toEqual({ blocks: [cube] });
+    expect(decodeModelDraft(JSON.stringify({ blocks: [cube], slots }))).toEqual({ blocks: [cube], slots });
+    expect(decodeModelDraft(JSON.stringify({ blocks: [cube], slots: [] }))).toEqual({ blocks: [cube], slots: [] });
+    expect(decodeModelDraft(JSON.stringify({ blocks: [cube], slots: [{ ...slots[0], scale: 0 }] }))?.slots).toBeUndefined();
+  });
+
+  it('принимает ручные координаты с точкой или запятой и знаком', () => {
+    expect([' -2,75 ', '+.5', '0', '1.25'].map(modelInputNumber)).toEqual([-2.75, 0.5, 0, 1.25]);
+    expect(['', '-', '1..2', 'Infinity', '0x10'].map(modelInputNumber)).toEqual(Array(5).fill(undefined));
+  });
+
   it('ставит сегмент целой гранью к исходной детали с любой стороны', () => {
     const directions: Vec3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
     for (const axis of directions) {

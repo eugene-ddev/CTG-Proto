@@ -45,15 +45,20 @@ describe('крафт', () => {
     const built = completeCraft(fresh(), bp, { manual: true, maxStack })!.state;
     expect(completeCraft(built, bp, { manual: false, maxStack })).toBeNull();
   });
-  it('лобстер: −38 кубов, сразу персонаж — имя по умолчанию, без снаряжения', () => {
-    expect(completeCraft(fresh(), getBlueprint('bp-lobster'), { manual: true, maxStack })).toBeNull(); // без характеристик нельзя
-    const r = completeCraft(fresh(), getBlueprint('bp-lobster'), { manual: true, maxStack, blockStats: allStr(38) })!;
-    expect(cubeCount(r.state)).toBe(START.cubes - 38);
+  it.each([
+    ['bp-lobster', 'Лобстер', 38],
+    ['bp-gorilla', 'Горилла', 42],
+  ] as const)('%s: ручная сборка выдаёт бойца с именем по умолчанию', (id, name, size) => {
+    const bp = getBlueprint(id);
+    expect(completeCraft(fresh(), bp, { manual: true, maxStack })).toBeNull();
+    const opts = { manual: true, maxStack, blockStats: allStr(size) };
+    const r = completeCraft(fresh(), bp, opts)!;
+    expect(cubeCount(r.state)).toBe(START.cubes - size);
     const c = r.state.characters[0];
-    expect(c).toMatchObject({ uid: expect.any(String), name: 'Лобстер 1', blueprintId: 'bp-lobster', blockStats: allStr(38), brokenBlocks: [], equipment: [null, null, null, null, null], rucksack: { itemId: 'pouch' }, bag: [] });
-    expect(r.result).toEqual({ kind: 'character', blueprintId: 'bp-lobster', charUid: c.uid });
-    const r2 = completeCraft(r.state, getBlueprint('bp-lobster'), { manual: true, maxStack, blockStats: allStr(38) })!;
-    expect(r2.state.characters.map((x) => x.name)).toEqual(['Лобстер 1', 'Лобстер 2']);
+    expect(c).toMatchObject({ uid: expect.any(String), name: `${name} 1`, blueprintId: id, blockStats: allStr(size), brokenBlocks: [], equipment: [null, null, null, null, null], rucksack: { itemId: 'pouch' }, bag: [] });
+    expect(r.result).toEqual({ kind: 'character', blueprintId: id, charUid: c.uid });
+    const r2 = completeCraft(r.state, bp, opts)!;
+    expect(r2.state.characters.map((x) => x.name)).toEqual([`${name} 1`, `${name} 2`]);
   });
   it.each([
     ['fireGem', 'burn', 'fire'],
@@ -174,6 +179,7 @@ describe('закрытые чертежи', () => {
     ['bp-pouch', 'bp-rucksack'],
     ['bp-potion-vial', 'bp-potion-flask'],
     ['bp-waran', 'bp-lobster'],
+    ['bp-lobster', 'bp-gorilla'],
   ])('для %s → %s сначала требуется предыдущий чертёж', (previous, next) => {
     const before = start();
     before.unlockedBlueprints = before.unlockedBlueprints.filter((id) => id !== previous);
