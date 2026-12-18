@@ -427,8 +427,8 @@ export class UiKitScene extends BaseScene {
     const infoY = shortcutY + ARENA_ICON_BUTTON.height / 2 + 22;
     const fightY = infoY + 36 + ARENA_ICON_BUTTON.height / 2;
     const fight = fightButton(this, w / 2, fightY, () => this.go(SCENE.opponent, {
-      previewBack: this.back, previewTheme: this.previewTheme, previewSeriesLength: 1,
-    } satisfies OpponentSceneData));
+      previewBack: this.back, previewTheme: this.previewTheme, previewSeriesLength: 3,
+    } satisfies OpponentSceneData), card.surface);
     fight.showForecast(98);
     c.add([
       backIconButton(this, w / 6, shortcutY, () => this.sampleNote('Выход с арены', 'Эта кнопка завершает серию.')),
@@ -441,6 +441,7 @@ export class UiKitScene extends BaseScene {
       statInfoButton(this, bw - 16, infoY, STAT_INFO_EXAMPLE, 'dark'),
       statInfoButton(this, w - 16, infoY, STAT_INFO_EXAMPLE, 'light'),
       fight.button,
+      fight.forecastNote,
     ]);
   }
 
@@ -705,7 +706,7 @@ export class UiKitScene extends BaseScene {
       });
     });
     section('Подготовка к бою', 314, (card) => {
-      this.previewButton(card, 23, 'Серия из 3 боёв', () => this.go(SCENE.opponent, {
+      this.previewButton(card, 23, 'Серия из 3 боёв · шанс победы', () => this.go(SCENE.opponent, {
         previewBack: this.back, previewTheme: this.previewTheme, previewSeriesLength: 3,
       } satisfies OpponentSceneData));
       this.previewButton(card, 76, 'Одиночный бой · шанс победы', () => this.go(SCENE.opponent, {

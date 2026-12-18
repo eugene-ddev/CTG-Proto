@@ -170,9 +170,7 @@ export class OpponentScene extends BaseScene {
       });
     });
     fight.setEnabled(!this.previewBack && (!lesson || session?.step === 'ready'));
-    if (!lesson && length === 1 && !pvp && run.mode !== 'players') {
-      this.events.once('shutdown', watchBattleForecast(store, showForecast));
-    }
+    this.events.once('shutdown', watchBattleForecast(store, showForecast));
     if (lesson) {
       lesson.bind('fight', fight.hit);
       lesson.show(lesson.task);

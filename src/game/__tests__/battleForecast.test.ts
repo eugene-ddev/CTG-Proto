@@ -25,16 +25,16 @@ afterEach(() => {
   jobs.length = 0;
 });
 
-it('показывает оценку в подготовке и повторе одиночного PvE-боя', () => {
-  const state = opponentPreviewState(1);
+it.each([1, 3, 5] as const)('показывает оценку до десятой победы над ботами в серии из %i боёв', (length) => {
+  const state = opponentPreviewState(length);
   const run = state.arenaRun!;
   const input = battleForecastInput(state);
   expect(input?.firstTurn).toBe('player');
   expect(battleForecastInput({ ...state, arenaRun: { ...run, retriesUsed: 1 } })).toEqual(input);
+  expect(battleForecastInput({ ...state, botVictories: 9 })).toEqual(input);
+  expect(battleForecastInput({ ...state, botVictories: 10 })).toBeNull();
   expect(battleForecastInput({ ...state, arenaRun: { ...run, mode: 'players' } })).toBeNull();
   expect(battleForecastInput({ ...state, arenaRun: { ...run, inBattle: true } })).toBeNull();
-  expect(battleForecastInput(opponentPreviewState(3))).toBeNull();
-  expect(battleForecastInput(opponentPreviewState(5))).toBeNull();
 });
 
 it('сравнивает подготовку на одинаковых seed без изменения входного состояния', () => {
@@ -83,6 +83,8 @@ it('объединяет быстрые правки, отбрасывает с�
   expect(second.terminate).toHaveBeenCalledOnce();
 
   update(state);
+  update({ ...state, botVictories: 10 });
+  expect(show).toHaveBeenLastCalledWith(null);
   stop();
   vi.advanceTimersByTime(150);
   expect(jobs).toHaveLength(2);

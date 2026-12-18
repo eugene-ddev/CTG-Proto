@@ -23,6 +23,7 @@ import { withUpgrade } from './upgradeTip';
 import { weaponRow } from './WeaponRow';
 
 const pct = (v: number) => `${(v * 100).toFixed(1).replace('.0', '')}%`;
+const MODEL_Y_OFFSET = 12;
 
 export interface FighterInfoAction {
   label: string;
@@ -70,7 +71,7 @@ export function fighterCard(
   const bp = getBlueprint(f.blueprintId) as CharacterBlueprint;
   const slotRefs = bp.slots.flatMap((slot, i) => slot.type === 'Hand' || slot.type === 'Artifact' ? [i] : []);
   const modelH = stage.h - modelTopInset;
-  const view = modelView(scene, stage.x + modelW / 2, stage.y + modelTopInset + modelH / 2, {
+  const view = modelView(scene, stage.x + modelW / 2, stage.y + modelTopInset + modelH / 2 + MODEL_Y_OFFSET, {
     blocks: bp.blocks, width: modelW - 20, height: modelH - 12, maxBlockPx: 26, interactive: true, showFront: true,
     colorOf: (i) => skinColorOf(f.blueprintId, f.skinId, i) ?? statColors[f.blocks[i].stat],
     pattern: skinPatternOf(f.blueprintId, f.skinId),
